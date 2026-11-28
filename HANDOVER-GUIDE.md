@@ -108,9 +108,10 @@ Ask the application server administrator for a **read-only copy of exactly what 
    | JBoss / WildFly | `standalone\deployments\` |
 
 2. Copy the WAR/EAR **as deployed** (not a build-server version). Include `WEB-INF\lib`. If business code is in shared server libraries (for example a custom JAR in Tomcat `lib\`), copy those JARs too and place them in `WEB-INF\lib` of the copy.
-3. If only an exploded folder exists, copy the folder and repackage it with any JDK: `jar --create --file D:\modernisation\input\app.war -C <copied-folder> .`
-4. Record the hash on both sides: `Get-FileHash <archive> -Algorithm SHA256`.
-5. Note, for the modernisation team: application server product and version, JVM version, context path, and server-level configuration outside the archive (data sources, `context.xml` / `server.xml`, schedulers, queues), with secrets removed.
+3. If only an exploded folder exists, copy the folder and repackage it with any JDK: `jar --create --file D:\modernisation\input\app.war -C <copied-folder> .` (or point `artifact` at the folder directly).
+4. **If no WAR/EAR exists at all, only `.class` files** (for example copied from a server's class folders): copy all of them, in any folder layout, into one folder, for example `D:\modernisation\input\classes`. Add the application's library JARs and any `.properties` / `.xml` configuration files you can find. The decompiler identifies each class from its bytecode. Expect fewer results than with a complete WAR (see 3.1).
+5. Record the hash on both sides: `Get-FileHash <archive> -Algorithm SHA256` (for a folder, keep a file list with hashes: `Get-ChildItem <folder> -Recurse -File | Get-FileHash`).
+6. Note, for the modernisation team: application server product and version, JVM version, context path, and server-level configuration outside the archive (data sources, `context.xml` / `server.xml`, schedulers, queues), with secrets removed.
 
 ### 0.5 UAT environment and test accounts (for the UI Analyst)
 
@@ -324,6 +325,8 @@ Get-FileHash .\input\app.war -Algorithm SHA256       # must match the hash recor
 
 For another file name or an EAR, change `artifact` in `config\decompiler.json`.
 
+**Only `.class` files?** Set `"artifact": "..\\input\\classes"` (the folder from 0.4 step 4). `check` reports `loose classes`. The run still decompiles every class and extracts SQL, integrations, constants and bytecode-level entry points, but without the web descriptors and JSPs there is no `actions.json` (URL mappings), no form validation rules and no JSP inventory. In Phase 5, set `app.declared_paths_file` to `null`. Without the library JARs, the recompilation check covers fewer classes, and the Code Analyst then receives more alternative decompilations to compare; the analysis itself still runs.
+
 ### 3.2 Configure `config\decompiler.json`
 
 | Key | Set to |
@@ -365,7 +368,7 @@ Start with these:
 | `dead-code.csv` | Unreferenced classes and unmapped actions |
 | `decompiled\<tool>\` | The reconstructed sources |
 
-**Checkpoint 3:** `summary.json` has no `decompile_error`, `fidelity-summary.json` shows a coverage close to 100% for the primary decompiler, and `actions.json` exists.
+**Checkpoint 3:** `summary.json` has no `decompile_error`, `fidelity-summary.json` shows a coverage close to 100% for the primary decompiler, and `actions.json` exists (not produced for class-only input).
 
 ---
 

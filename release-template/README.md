@@ -28,7 +28,7 @@ If AppLocker or WDAC is enforced, allow the three `.exe` files and `copilot-runt
 
 ## 2. Legacy Decompiler (no AI, offline)
 
-1. Copy the deployed archive to `input\app.war`, then record its hash with `Get-FileHash input\app.war -Algorithm SHA256`. For an EAR, or if business classes live in shared server libraries, see the *Application VM* section of `code-decompiler/PREREQUISITES.md` in the repository.
+1. Copy the deployed archive to `input\app.war`, then record its hash with `Get-FileHash input\app.war -Algorithm SHA256`. If you only have `.class` files (no WAR/EAR), put them (any layout), with the library JARs if available, in `input\classes` and set `"artifact": "..\\input\\classes"`. For an EAR, or if business classes live in shared server libraries, see the *Application VM* section of `code-decompiler/PREREQUISITES.md` in the repository.
 2. Java. The decompiler uses `jdk.home`, then `JAVA_HOME`, then `java` on the PATH.
    - **Best:** a JDK 17 or 21. A portable ZIP (Microsoft Build of OpenJDK or Eclipse Temurin) needs no installation and no administrator rights: unzip it and set `jdk.home` to its folder.
    - **The server's own Java 8 JDK** works too. CFR and Procyon run, and Vineflower is skipped.
