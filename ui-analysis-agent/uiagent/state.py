@@ -31,12 +31,18 @@ def url_pattern(url: str, base_url: str) -> str:
 
 
 def screen_signature(obs: dict, base_url: str) -> str:
-    head = (obs.get("headings") or [""])[0] or obs.get("title", "")
-    heading = re.sub(r"\d+", "#", head)
+    """Identity of a screen, independent of the role viewing it. The URL alone is not enough: single-URL applications
+    (POST dispatch, framesets, script navigation) show every screen at the same address, so the signature also uses the
+    headings (a menu frame's heading comes first in framesets), the visible field names and the leading columns of the
+    data tables (role-specific columns such as 'Actions' are usually last). Numbers are normalised so record identifiers
+    do not create new screens."""
+    heads = [re.sub(r"\d+", "#", h).lower() for h in (obs.get("headings") or [])[:3]] or [obs.get("title", "").lower()]
     fields = sorted({e.get("name") or e.get("label") or "" for e in obs.get("elements", []) if e["kind"] == "field" and e.get("visible")})[:25]
+    tables = sorted({",".join([h for h in t.get("headers") or [] if h][:3]) for t in (obs.get("tables") or [])[:4] if t.get("headers")})
     # Frameset applications keep the top URL and the menu frame's heading; the frame URLs tell their screens apart.
     frames = ",".join(url_pattern(u, base_url) for u in (obs.get("frame_urls") or [])[:8])
-    raw = "|".join([url_pattern(obs.get("url", ""), base_url), heading.lower(), ",".join(fields)] + ([frames] if frames else []))
+    raw = "|".join([url_pattern(obs.get("url", ""), base_url), "/".join(heads), ",".join(fields), ";".join(tables)]
+                   + ([frames] if frames else []))
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 

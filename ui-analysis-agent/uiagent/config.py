@@ -30,6 +30,9 @@ DEFAULTS: dict[str, Any] = {
         "headless": False,
         "page_timeout_s": 60,
         "window": [1600, 1000],
+        # clicks: screens are reached only by clicking; the only URL opened is the entry point (sign-in / landing page).
+        # urls: also open screens by their URL (direct-URL access check, revisits, probing) - for multi-URL applications.
+        "navigation": "clicks",
     },
     "login": {
         "mode": "form",
@@ -219,6 +222,9 @@ def validate(cfg: dict) -> None:
     if cfg["browser"]["engine"] not in ("ie", "ie11", "edge"):
         problems.append("browser.engine must be 'ie11' (Internet Explorer 11 desktop, e.g. Windows Server 2012 R2), "
                         "'ie' (Edge in IE mode) or 'edge'")
+    if cfg["browser"].get("navigation") not in ("clicks", "urls"):
+        problems.append("browser.navigation must be 'clicks' (reach screens only by clicking; for single-URL applications) "
+                        "or 'urls' (also open screens by their URL)")
     if cfg["ai"]["runtime"] not in ("direct", "copilot"):
         problems.append("ai.runtime must be 'direct' (built-in orchestrator) or 'copilot' (GitHub Copilot SDK runtime)")
     elif cfg["ai"]["runtime"] == "copilot" and os.name == "nt" and sys.getwindowsversion().major < 10:

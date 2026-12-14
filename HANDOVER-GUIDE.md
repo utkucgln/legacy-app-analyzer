@@ -507,10 +507,11 @@ Every rule and finding quotes the code it is based on; the quote was checked aga
 | `app.base_url` | UAT URL of the application, for example `https://uat-host/myapp` |
 | `app.login_url` | URL of the sign-in page |
 | `app.scope_prefixes` | URL path prefixes the analyst may open, for example `["/myapp/"]`. Anything outside is never opened. |
-| `app.declared_paths_file` | `..\\work\\decompiler-out\\actions.json` (keep; lets the access check also try actions not linked from menus) |
+| `app.declared_paths_file` | `..\\work\\decompiler-out\\actions.json` (keep; gives the planner the application's actions as hints, and with `browser.navigation = "urls"` lets the access check also try actions not linked from menus) |
 | `app.sample_values` | Valid search values per field label, for example `{"customer id": ["12345"], "order number": ["A-1001"]}` |
 | `app.modules` | Optional functional areas, for example `["Customers", "Orders", "Administration"]`; `[]` lets the analyst name them |
-| `app.start_paths` | Optional extra paths relative to `base_url`, for example `["/reports/daily.do"]` |
+| `app.start_paths` | Optional extra paths relative to `base_url`, for example `["/reports/daily.do"]` (planner hints) |
+| `browser.navigation` | `clicks` (default): screens are reached only by clicking, like a user; the only URL opened is the entry point (sign-in and landing page). **Keep it for applications where the address stays the same on every screen** (one URL, POST or script navigation, framesets). `urls`: also opens screens by their URL for the direct-URL access check (screens hidden from a role's menu but open by URL), only if every screen has its own URL. |
 | `browser.engine` | `edge` (modern Edge), `ie` (Edge in Internet Explorer mode) or `ie11` (Internet Explorer 11, Windows Server 2012 R2); see 5.2 |
 | `browser.proxy` | `direct` (default), `system`, or `host:port` |
 | `login.mode` | `form` (user name + password), `sso` (Windows / single sign-on) or `none` |
@@ -668,7 +669,7 @@ Do not use the mouse or keyboard in the analyst's browser window while it runs. 
 | `screens.json`, `screenshots\<role>\` | Screen inventory (purpose, fields, validations shown, actions) with one screenshot per screen |
 | `components\component-report.html` | **Component and feature analysis.** Feature catalogue per module; for every screen each button, link, field, list, radio group, grid, menu and form with its properties (required, length, format, options, defaults), behaviour (submits, confirms, opens pop-up, cascades), validations (from attributes and page scripts, with the exact messages) and availability per role; components that differ between roles |
 | `components\component-inventory.csv`, `features.csv`, `validation-rules.csv`, `role-differences.csv` | The same as datasets, for the specification of the new screens |
-| `role-matrix.csv` | Which role reaches which screen (crawl and direct-URL attempts) |
+| `role-matrix.csv` | Which role reaches which screen by clicking (plus direct-URL attempts when `browser.navigation = "urls"`) |
 | `blocked-actions.csv` | Data-changing actions the safety guard did **not** execute (evidence of each role's write capabilities) |
 | `transitions.csv` | Navigation graph |
 | `design\design-report.html` | Design system, components, tokens, accessibility and usability issues, legacy technology, mapping to the target design system |

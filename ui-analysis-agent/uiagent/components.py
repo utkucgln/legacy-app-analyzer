@@ -428,7 +428,7 @@ def build_inventory(raw: dict, base: str, mask: bool = True) -> dict:
                           "visible": True, "enabled": True, "readonly": False, "attribute_rules": []})
         if menu_links:
             c = {"key": key_for(frame, "navigation_menu", "links"), "frame": frame, "kind": "navigation_menu",
-                 "label": "Navigation" if not menu_frame else f"Menu frame {frame}", "name": "", "html_id": "",
+                 "label": f"Menu frame {frame}" if menu_frame and f.get("path") else "Navigation", "name": "", "html_id": "",
                  "properties": {"item_count": len(menu_links)}, "items": [x["text"] for x in menu_links], "links": menu_links,
                  "events": {}, "behaviour": ["navigates to the linked screens"], "script_validations": [], "calls": [], "form": "",
                  "visible": any(x["visible"] for x in menu_links), "enabled": True, "readonly": False, "attribute_rules": []}
@@ -596,6 +596,12 @@ class ComponentAnalysis:
 
     def _revisit_missing(self) -> None:
         missing = [s for s in self._screens() if s.sig not in self.o.state.components_raw]
+        if missing and self.cfg["browser"].get("navigation", "clicks") != "urls":
+            # screens are measured when first reached by clicking; reopening them by URL would land elsewhere in
+            # single-URL applications
+            log.info("%d screens without component measurements (reached before this feature or not measurable); "
+                     "not reopened by URL because browser.navigation = 'clicks'", len(missing))
+            return
         by_role: dict[str, list] = defaultdict(list)
         for s in missing:
             by_role[s.first_role].append(s)

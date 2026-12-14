@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -28,6 +29,8 @@ from uiagent.state import RunState, Screen, condense, screen_signature, url_patt
 
 log = logging.getLogger("uiagent")
 SIGN_OUT = ["logout", "logoff", "log out", "sign out", "signout", "exit", "خروج"]
+EXPIRED_PAGE = re.compile(r"webpage has expired|page has expired|document expired|confirm form resubmission|err_cache_miss|"
+                          r"this page isn.t working|resend the information", re.I)
 
 
 class Orchestrator:
@@ -67,7 +70,11 @@ class Orchestrator:
                 for role in self.cfg["roles"]:
                     if not self.state.role_done.get(role):
                         self._with_browser(role, explore)
-            if phases.get("access_check", True):
+            by_url = self.cfg["browser"].get("navigation", "clicks") == "urls"
+            if phases.get("access_check", True) and not by_url:
+                log.info("direct-URL access check skipped (browser.navigation = 'clicks'): access per role comes from what each "
+                         "role reached by clicking")
+            if phases.get("access_check", True) and by_url:
                 # state files from before access_done: their check counts as complete unless verdicts failed
                 legacy_done = self.state.access_done is None and bool(self.state.access) and not any(
                     r.get("outcome") == "error" for v in self.state.access.values() for r in v.values())
@@ -76,8 +83,11 @@ class Orchestrator:
                         self._with_browser(role, self.access_check)
             self._retry_missing_analyses()
             if phases.get("probe") and self.cfg["safety"]["mode"] != "read_only":
-                for role in self.cfg["roles"]:
-                    self._with_browser(role, self.probe)
+                if by_url:
+                    for role in self.cfg["roles"]:
+                        self._with_browser(role, self.probe)
+                else:
+                    log.warning("validation probing skipped: it reopens forms by their URL, which needs browser.navigation = 'urls'")
             if self.state.comparison is None:
                 try:
                     self.state.comparison = self.comparator.compare(self.matrix(), self.screen_summaries())
@@ -248,6 +258,36 @@ class Orchestrator:
             self._record_blocked(role, screen, element, reason)
         return verdict == "allow", reason
 
+    def _go_home(self, b, role: str, home_url: str) -> None:
+        """Back to the landing page: the entry point, the one URL a user opens (also in single-URL applications). Signs in
+        again if the application ended the session."""
+        for attempt in (1, 2):
+            try:
+                b.goto(home_url)
+                break
+            except Exception:  # noqa: BLE001 - e.g. interrupted by a browser error page still loading after Back
+                if attempt == 2:
+                    raise
+                time.sleep(1.5)
+        if b.observe().get("has_password") and self.cfg["login"]["mode"] == "form":
+            spec = self.cfg["roles"][role]
+            self.login_agent.login(b, role, spec.get("username", ""), role_password(spec))
+
+    def _back(self, b, role: str, home_url: str) -> None:
+        """Browser Back. In applications that navigate by POST (typical for single-URL applications) Back lands on a
+        'page expired / confirm form resubmission' page or fails; the analyst then returns to the landing page instead."""
+        try:
+            b.back()
+            url = b.current_url().lower()
+            obs = b.observe()
+            if not (url.startswith(("chrome-error:", "edge-error:", "res://")) or
+                    EXPIRED_PAGE.search(f"{obs.get('title', '')} {obs.get('text', '')[:300]}")):
+                return
+            log.info("[%s] Back showed an expired/resubmission page; returning to the landing page", role)
+        except Exception as exc:  # noqa: BLE001 - e.g. net::ERR_CACHE_MISS on a POST result
+            log.info("[%s] Back failed (%s); returning to the landing page", role, str(exc).splitlines()[0][:120])
+        self._go_home(b, role, home_url)
+
     # ================================================================ phase 1: exploration
     def explore_role(self, b, role: str) -> None:
         limits = self.cfg["limits"]
@@ -304,7 +344,7 @@ class Orchestrator:
             tried_ids = [i for i in allowed_click if self._key(elements[i]) in seen]
             seen_labels.update((elements[i].get("text") or "")[:60] for i in allowed_click if elements[i].get("text"))
             if same >= 4 or screen.roles[role]["visits"] > int(limits["max_visits_per_screen"]) * 3:
-                b.goto(home_url)
+                self._go_home(b, role, home_url)
                 history.append({"step": steps, "action": "home", "reason": "loop guard"})
                 same = 0
                 continue
@@ -336,9 +376,9 @@ class Orchestrator:
                     replans = 3
                     record["result"] = "role done"
                 elif d["action"] == "back":
-                    b.back()
+                    self._back(b, role, home_url)
                 elif d["action"] == "home":
-                    b.goto(home_url)
+                    self._go_home(b, role, home_url)
                 else:
                     element = elements.get(d["element_id"])
                     if element is None:
@@ -374,7 +414,7 @@ class Orchestrator:
                 errors += 1
                 record["result"] = f"error: {str(exc)[:160]}"
                 if errors > 5:
-                    b.goto(home_url)
+                    self._go_home(b, role, home_url)
                 if errors > 15:
                     break
             history.append({k: record[k] for k in ("step", "action", "element", "result")})

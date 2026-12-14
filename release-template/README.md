@@ -119,7 +119,7 @@ Set each role's password in the console session, for example `$env:UIA_PWD_OPERA
 
 ```powershell
 .\ui-analyst\ui-analyst.exe check  --config config\ui-agent.json   # model + browser + login for every role -> READY
-.\ui-analyst\ui-analyst.exe run    --config config\ui-agent.json   # exploration, access check, component and feature analysis
+.\ui-analyst\ui-analyst.exe run    --config config\ui-agent.json   # exploration by clicking, component and feature analysis
 .\ui-analyst\ui-analyst.exe design --config config\ui-agent.json
 ```
 

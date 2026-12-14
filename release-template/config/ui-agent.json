@@ -16,6 +16,7 @@
     "iedriver_path": "..\\ui-analyst\\drivers\\IEDriverServer.exe",
     "ignore_protected_mode_settings": false,
     "proxy": "direct",
+    "navigation": "clicks",
     "page_timeout_s": 60,
     "window": [1600, 1000]
   },

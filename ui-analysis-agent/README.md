@@ -18,7 +18,7 @@ Before installing, read [PREREQUISITES.md](PREREQUISITES.md).
 | Planner / Navigator | Decide which menu item, link or tab to explore next, within a step and time budget per role. |
 | Guard | The safety policy. In `read_only` mode it blocks any action that could change data. Arabic and English keywords are covered. |
 | Screen Analyst | Describes each screen: business purpose, fields, validations shown, actions and module. |
-| Judge / Comparator | Detect duplicate screens, compare what each role sees, and run the access check (direct URL attempts per role). |
+| Judge / Comparator | Detect duplicate screens, compare what each role sees, and (with `browser.navigation = "urls"`) run the direct-URL access check per role. |
 | Prober (optional) | In `probe` mode, submits invalid input to learn the validations. Use it only on a disposable test environment. |
 | Component Analyst | Explains every component measured on a screen (functional role, purpose, behaviour, validations, dependencies, business data, target component) and lists the screen's features with the roles that have them. |
 | Designer | Measures the UI and audits it: tokens, components, accessibility, usability and legacy technology. It maps the result to a target design system (default: Fluent UI React v9). |
@@ -49,7 +49,7 @@ Single executable folder (no Python on the target, for example the application s
    - `roles`: user name, and the environment variable that holds the password, for each role.
    - Optional: `ai.endpoint` and `ai.model` (the Azure OpenAI endpoint and deployment name). If they are empty and the environment variables `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_DEPLOYMENT` are not set, `ui-analyst` asks for them when it starts.
    - `output_dir`.
-3. Optional: `app.declared_paths_file` can point at the `actions.json` produced by the **Legacy Decompiler**. The access check then also tries declared Struts actions that are not reachable from the menus.
+3. Optional: `app.declared_paths_file` can point at the `actions.json` produced by the **Legacy Decompiler**. The planner uses the declared actions as hints; with `browser.navigation = "urls"` the access check also tries declared Struts actions that are not reachable from the menus.
 4. Optional: `app.sample_values` lists valid identifiers for search screens, as lists per field. Example: `{"customer id": ["<valid id>"], "order number": ["<valid number>"]}`.
 5. Optional: `app.modules` lists the application's functional areas, for example `["Customers", "Orders", "Administration"]`. Each screen is then classified into one of them, or `Other`. Leave it empty to let the analyst name the module of each screen itself.
 6. If the sign-in is not found automatically, set the CSS selectors `login.username_selector`, `login.password_selector`, `login.submit_selector`, and optionally `login.success_text` (a text that appears only after a successful sign-in). Use `login.mode = "sso"` for single sign-on or Windows Integrated Authentication.
@@ -57,7 +57,8 @@ Single executable folder (no Python on the target, for example the application s
 | Key | Default | Meaning |
 |---|---|---|
 | `browser.engine` | `ie` | `ie` = Edge IE mode (Selenium IEDriver), for pages that only work in Internet Explorer; `ie11` = the Internet Explorer 11 desktop browser (same driver), for Windows Server 2012 R2 and other machines without Edge, prepared with `ie11-setup.ps1`; `edge` = standard Edge (Playwright), with no driver and no administrator setup. Both IE engines keep the user's Compatibility View settings and record the document mode. |
-| `app.start_paths` | `[]` | Extra paths relative to `app.base_url` (for example `"/reports/daily.do"`): given to the planner as entry hints and tried in the access check, like the declared actions. |
+| `app.start_paths` | `[]` | Extra paths relative to `app.base_url` (for example `"/reports/daily.do"`): given to the planner as entry hints; with `browser.navigation = "urls"` also tried in the access check, like the declared actions. |
+| `browser.navigation` | `clicks` | `clicks`: every screen is reached by clicking, as a user does; the only URL the analyst opens is the entry point (sign-in page, and the landing page when it restarts from there). Required for **single-URL applications** (POST dispatch, script navigation, framesets), where opening a screen by URL would show the start page instead. Access per role comes from what each role reached by clicking. If the browser's Back lands on a "page expired / confirm form resubmission" page (POST navigation), the analyst returns to the landing page instead. `urls`: additionally opens screens by their URL: the direct-URL access check (finds screens hidden from a role's menu but open by URL), validation probing, and re-measuring screens; only for applications where each screen has its own URL. |
 | `app.modules` | `[]` | Functional areas used to classify screens; empty means free classification. |
 | `login.mode` | `form` | `form` (user name/password form), `sso` (already signed in by Windows/SSO) or `none`. |
 | `browser.proxy` | `direct` | `direct`, `system`, or `host:port`. |
@@ -84,7 +85,7 @@ $env:AZURE_OPENAI_API_KEY = '<Azure OpenAI key>'
 $env:UIA_PWD_OPERATOR = '<operator password>'   # names come from roles.*.password_env
 $env:UIA_PWD_APPROVER = '<approver password>'
 .\.venv\Scripts\ui-analyst.exe check  --config my-app.json   # asks for endpoint/deployment if not configured; model, browser, login -> READY
-.\.venv\Scripts\ui-analyst.exe run    --config my-app.json   # explore all roles, access check, component analysis, report
+.\.venv\Scripts\ui-analyst.exe run    --config my-app.json   # explore all roles by clicking, component analysis, report (direct-URL access check with navigation = urls)
 .\.venv\Scripts\ui-analyst.exe components --config my-app.json   # (re)run the component and feature analysis only
 .\.venv\Scripts\ui-analyst.exe design --config my-app.json   # UI design analysis of the explored screens
 .\.venv\Scripts\ui-analyst.exe report --config my-app.json   # rebuild the report from state.json

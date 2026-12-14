@@ -439,9 +439,9 @@ class CopilotExplorer:
         label = ""
         popup = None
         if action == "back":
-            self.b.back()
+            self.o._back(self.b, self.role, self.home_url)
         elif action == "home":
-            self.b.goto(self.home_url)
+            self.o._go_home(self.b, self.role, self.home_url)
         else:
             elements = {e["id"]: e for e in self.obs["elements"]}
             element = elements.get(element_id or "")

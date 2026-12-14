@@ -12,7 +12,7 @@ from pathlib import Path
 
 from uiagent.agents.designer import DesignAuditor, DesignSystemArchitect
 from uiagent.llm import BudgetExceeded
-from uiagent.state import url_pattern
+from uiagent.state import screen_signature
 
 log = logging.getLogger("uiagent.design")
 VARIANT_FIELDS = ("background", "color", "border", "radius", "font_size", "font_weight", "height", "padding_x")
@@ -108,6 +108,10 @@ class DesignAnalysis:
         missing = [s for s in self._screens() if s.sig not in self.o.state.design_raw]
         if not missing:
             return
+        if self.cfg["browser"].get("navigation", "clicks") != "urls":
+            log.info("%d screens without design measurements; the audit uses their screenshots (not reopened by URL because "
+                     "browser.navigation = 'clicks')", len(missing))
+            return
         by_role: dict[str, list] = defaultdict(list)
         for s in missing:
             by_role[s.first_role].append(s)
@@ -117,8 +121,9 @@ class DesignAnalysis:
                     try:
                         b.goto(s.sample_url)
                         obs = b.observe()
-                        if url_pattern(obs["url"], self.o.base) != s.url_pattern:
-                            continue  # reached by POST or redirected; audit falls back to the screenshot
+                        # one URL can serve several screens: accept the revisit only if it shows the same screen
+                        if screen_signature(obs, self.o.base) != s.sig:
+                            continue
                         self.o.state.design_raw[s.sig] = merge_frames(b.extract_design())
                     except Exception as exc:  # noqa: BLE001
                         log.debug("revisit %s failed: %s", s.url_pattern, exc)
