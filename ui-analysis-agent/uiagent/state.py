@@ -34,7 +34,9 @@ def screen_signature(obs: dict, base_url: str) -> str:
     head = (obs.get("headings") or [""])[0] or obs.get("title", "")
     heading = re.sub(r"\d+", "#", head)
     fields = sorted({e.get("name") or e.get("label") or "" for e in obs.get("elements", []) if e["kind"] == "field" and e.get("visible")})[:25]
-    raw = "|".join([url_pattern(obs.get("url", ""), base_url), heading.lower(), ",".join(fields)])
+    # Frameset applications keep the top URL and the menu frame's heading; the frame URLs tell their screens apart.
+    frames = ",".join(url_pattern(u, base_url) for u in (obs.get("frame_urls") or [])[:8])
+    raw = "|".join([url_pattern(obs.get("url", ""), base_url), heading.lower(), ",".join(fields)] + ([frames] if frames else []))
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 

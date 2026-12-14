@@ -2,7 +2,7 @@
 
 The AI UI Analyst runs on an **on-premises development / analysis VM**. It signs in to the legacy application through Microsoft Edge (Internet Explorer mode or standard Edge), explores the screens of each role, and calls your **existing Azure OpenAI deployment** with an API key. **Nothing is installed on the application VM.**
 
-> **Running directly on the application server** (when it has a desktop and Edge) works with the executable build: `ui-analyst.exe` from `build_exe.ps1` or `..\build-release.ps1`. No Python is needed. Still point the analyst at the **UAT** URL. The Edge IE mode settings below need a local administrator once. If that is not possible, and the application renders in modern Edge, use `browser.engine = "edge"`, which needs no driver and no registry changes. Run the analyst when the server is not under business load; Edge plus the analyst use about 1–1.5 GB of RAM.
+> **Running directly on the application server** (when it has a desktop and Edge, or Internet Explorer 11 on Windows Server 2012 R2) works with the executable build: `ui-analyst.exe` from `build_exe.ps1` or `..\build-release.ps1`. No Python is needed. Still point the analyst at the **UAT** URL. The Edge IE mode settings below need a local administrator once. If that is not possible, and the application renders in modern Edge, use `browser.engine = "edge"`, which needs no driver and no registry changes. Run the analyst when the server is not under business load; Edge plus the analyst use about 1–1.5 GB of RAM.
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 
 | Item | Requirement |
 |---|---|
-| OS | Windows Server 2019 or 2022, x64, **with Desktop Experience**, on-premises. Server Core is not supported because a browser UI is required. |
+| OS | Windows Server 2016, 2019 or 2022, x64, **with Desktop Experience**, on-premises. Windows Server 2012 R2 with Internet Explorer 11: see [Windows Server 2012 R2](#windows-server-2012-r2-internet-explorer-11-browserengine--ie11). Server Core is not supported because a browser UI is required. |
 | Size (guidance) | 4 vCPU, 16 GB RAM, 30 GB free disk. Screenshots use about 0.2–0.5 MB per screen. |
 | Display | 1600×1000 or larger desktop resolution, with display scaling at 100%. |
 | Interactive session | The analyst must run in an **interactive, signed-in desktop session**: the console or an RDP session that is **not minimised**. IEDriverServer cannot drive the browser from a Windows service, from session 0, or from a scheduled task set to "run whether user is logged on or not". Screenshots from a minimised RDP window are blank. |
@@ -46,6 +46,25 @@ Apply these settings by Group Policy, or locally with an administrator account:
 4. **IEDriver registry key.** This lets the driver keep its connection to the browser it starts. Create `HKLM\SOFTWARE\Wow6432Node\Microsoft\Internet Explorer\Main\FeatureControl\FEATURE_BFCACHE` with the DWORD value `iexplore.exe = 0`. Also create the same key without `Wow6432Node` if you use the x64 driver.
 5. **Proxy.** By default the analyst opens the application **without a proxy** (`browser.proxy = "direct"`). Proxy auto-detection stalled session start by about 2 minutes in testing. If the application is reachable only through a proxy, set `browser.proxy` to `"host:port"` or to `"system"`.
 6. **Pop-ups and downloads.** Allow pop-ups for the application URL. The analyst never downloads files.
+
+### Windows Server 2012 R2: Internet Explorer 11 (`browser.engine = "ie11"`)
+
+Windows Server 2012 R2 has Internet Explorer 11 but no Edge. The `ie11` engine drives the IE 11 desktop browser through the same IEDriverServer.
+
+| Item | Requirement |
+|---|---|
+| OS | Windows Server 2012 **R2** x64 with a GUI and the Universal C Runtime update **KB2999226** (normally present on patched servers). Plain Windows Server 2012 is not supported by Python 3.12. |
+| Runtime | `ai.runtime = "direct"`. The Copilot runtime (Node.js) needs Windows 10 / Server 2016; `check` reports it. |
+| Engine | `browser.engine = "ie11"`. Playwright (`edge`) and Edge IE mode (`ie`) are not available. |
+| PowerShell | 4.0 is sufficient for `ie11-setup.ps1` and the commands in the guides. |
+| Certificates | The model calls trust the Windows store **plus** the public roots bundled with the analyst (`certifi`), because unpatched servers can lack newer roots. An internal gateway CA must be in the Windows store. |
+
+Settings (the script `ie11-setup.ps1` applies all of them; `-WhatIf` lists them first):
+
+1. **IEDriver key and IE ESC (administrator, once):** `.\ie11-setup.ps1 -Machine` creates `FEATURE_BFCACHE\iexplore.exe = 0` (32- and 64-bit keys), turns IE Enhanced Security Configuration off for administrators and users, and suppresses the IE 11 first-run dialog. Accounts that are signed in must sign out and in again.
+2. **Per analysis account (no administrator):** `.\ie11-setup.ps1 [-ProtectedMode Off|On] [-IntranetSite <host>]` sets the same Protected Mode in the four zones, turns Enhanced Protected Mode off and sets zoom to 100%. `-IntranetSite` maps the application host to the Local intranet zone.
+3. **Compatibility View is not changed.** If *Display intranet sites in Compatibility View* is selected, intranet pages render in IE 7 document mode, as users see them. `check` prints the setting and, after each login, the document mode (for example `ok (IE document mode 7)`); the design report records it per screen. The analyst's page scripts work in quirks mode (5), IE 7 mode and later (tested). Framesets are supported: each content frame page is recorded as its own screen, and the access check opens that page directly. For the analysis to match the users' experience, the application host must be in the same zone as on the users' PCs (normally Local intranet; use `-IntranetSite`).
+4. Group Policy values for these settings take precedence over the script. `check` reads the effective values and prints `ok`, `WARN` or `FAIL` for each.
 
 ### Network (outbound from the development VM)
 
@@ -79,7 +98,7 @@ Apply these settings by Group Policy, or locally with an administrator account:
 |---|---|
 | Environment | A **non-production** instance (UAT or SIT) with production-like reference data and masked personal data. Do not point the analyst at production. |
 | Test accounts | One account per role to analyse (for example operator, approver, supervisor, admin). Each account must have exactly the access of that role, and should not be used by people during a run, because parallel sessions can log each other out. The accounts must have no MFA prompt and no CAPTCHA. For single sign-on (SSO) or Windows Integrated Authentication, use `login.mode = "sso"` and run once per role under that role's Windows account. |
-| Passwords | Stored outside the configuration, in the environment variables named by `roles.<role>.password_env`. Set them in the session that runs the analyst, for example `$env:UIA_PWD_OPERATOR = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'operator password')).Password`. Do not write passwords into files. |
+| Passwords | Stored outside the configuration, in the environment variables named by `roles.<role>.password_env`. Set them in the session that runs the analyst, for example `$env:UIA_PWD_OPERATOR = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'operator password'))).Password`. Do not write passwords into files. |
 | Account lockout | Confirm the lockout threshold. `ui-analyst check` signs in once per role. |
 | Test data | Enter in `app.sample_values` a few valid identifiers (customer numbers, order or contract numbers) that the search screens accept. Without them, enquiry screens behind a search cannot be reached. |
 | Firewall | Allow the development VM to reach the application host and port. |
@@ -101,7 +120,7 @@ No Azure provisioning, Azure CLI or Entra ID sign-in is needed. You provide thre
 |---|---|
 | Deployment capabilities | A chat model that supports **structured outputs (JSON schema)** and **image input**, which the screen analysis and design audit use. For `ai.runtime = "copilot"` it must also support the **Responses API** on `/openai/v1/`. |
 | Key authentication | The resource must allow API-key (local) authentication. If `disableLocalAuth` is set on the resource, key calls return HTTP 401/403. |
-| API key handling | Set the key in the session that runs the analyst, for example `$env:AZURE_OPENAI_API_KEY = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'API key')).Password`. A persistent user variable (`setx`) is stored unencrypted in the user's registry profile; use it only if your policy allows. Rotate the key at the end of the engagement. |
+| API key handling | Set the key in the session that runs the analyst, for example `$env:AZURE_OPENAI_API_KEY = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'API key'))).Password`. A persistent user variable (`setx`) is stored unencrypted in the user's registry profile; use it only if your policy allows. Rotate the key at the end of the engagement. |
 | Quota | About 45K tokens per screen with the Copilot runtime, less with `direct`. Plan the tokens-per-minute (TPM) quota accordingly; the agents retry HTTP 429 responses with back-off. |
 | Data handling | Page text, form structure and screenshots of the UAT application are sent to your Azure OpenAI deployment. Fields that look like card numbers or secrets are masked in prompts (`safety.mask_patterns_in_prompts`). The deployment's region and data zone determine data residency. |
 | GitHub | No GitHub sign-in is used. The Copilot runtime sends inference to your deployment (bring your own key, BYOK), and runtime telemetry is disabled by default. Review the GitHub Copilot SDK terms with your account team before you use it in production. |
@@ -111,6 +130,7 @@ No Azure provisioning, Azure CLI or Entra ID sign-in is needed. You provide thre
 - [ ] Windows Server with Desktop Experience. Interactive session available.
 - [ ] Python 3.12 x64 and `install.ps1` completed, **or** the `ui-analyst.exe` folder copied.
 - [ ] Edge installed. For `engine = "ie"` (administrator, once): IE mode policy set, IE ESC off for the analysis account, Protected Mode consistent, `FEATURE_BFCACHE` key created. Not needed for `engine = "edge"`.
+- [ ] Windows Server 2012 R2 only: KB2999226 installed, `engine = "ie11"`, `ai.runtime = "direct"`, `ie11-setup.ps1 -Machine` (administrator) and `ie11-setup.ps1` (analysis account) done.
 - [ ] IEDriverServer reachable (shipped in `drivers\`, Selenium Manager, or `browser.iedriver_path`).
 - [ ] Azure OpenAI endpoint or APIM gateway reachable from the VM (firewall or private endpoint, DNS, proxy). Deployment name, `api_style` and `auth_header` known. Key in `AZURE_OPENAI_API_KEY`.
 - [ ] UAT URL reachable. Test accounts per role. Passwords in environment variables.

@@ -48,4 +48,5 @@ if (-not $SkipIEDriver) {
     Copy-Item $res.driver_path dist\ui-analyst\drivers\IEDriverServer.exe -Force
     "staged IEDriverServer from $($res.driver_path)"
 }
+Copy-Item (Join-Path $PSScriptRoot 'ie11-setup.ps1') dist\ui-analyst\ -Force
 Get-Item dist\ui-analyst\ui-analyst.exe | Select-Object FullName

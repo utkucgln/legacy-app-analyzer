@@ -22,7 +22,7 @@ Conventions:
 
 ## The toolkit in one page
 
-Three tools, run on one Windows x64 machine (the application server itself, or any VM that can reach the application and the Azure OpenAI endpoint):
+Three tools, run on one Windows x64 machine (the application server itself, or any VM that can reach the application and the Azure OpenAI endpoint). On a **Windows Server 2012 R2** application server, the Decompiler and the UI Analyst run there and the Code Analyst runs on a newer machine (see 0.1.1):
 
 | Tool | Input | Output | Uses AI | Network |
 |---|---|---|---|---|
@@ -36,7 +36,7 @@ flowchart LR
   D --> DO["work\decompiler-out"]
   DO --> C["2 Source Code Analysis Agents"]
   DO -- "actions.json" --> U["3 AI UI Analyst"]
-  U -- "Edge, test accounts, read-only" --> APP["Application (UAT)"]
+  U -- "Edge or IE 11, test accounts, read-only" --> APP["Application (UAT)"]
   C --> AOAI["Your Azure OpenAI<br/>(through your APIM)"]
   U --> AOAI
 ```
@@ -55,16 +55,39 @@ Send the checklists below to the people concerned at the start; most of the elap
 
 | Item | Requirement | ✔ |
 |---|---|---|
-| Operating system | Windows Server 2019/2022 or Windows 10/11, **x64** (validated on Windows 11 x64). For the UI Analyst: Desktop Experience (a browser is needed). | ☐ |
+| Operating system | Windows Server 2016/2019/2022 or Windows 10/11, **x64** (validated on Windows 11 x64 and Windows Server 2016). **Windows Server 2012 R2**: Decompiler and UI Analyst only, see 0.1.1. For the UI Analyst: a desktop (Server with a GUI), since a browser is needed. | ☐ |
 | Resources (guidance) | 2 vCPU and 4 GB free RAM minimum; 4 vCPU / 8–16 GB recommended. Run the tools **one at a time**. | ☐ |
 | Disk | About 30 × the size of the WAR/EAR for the decompiler, plus about 1 GB for the tools and 1 GB for UI screenshots. | ☐ |
 | User account | A named Windows account that can sign in interactively (console or RDP). **No administrator rights are needed** to run the tools. | ☐ |
 | Long paths (recommended) | `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled = 1` (administrator, once). Otherwise keep the installation path short. | ☐ |
-| Microsoft Edge | Installed (needed only for the UI Analyst). | ☐ |
+| Browser | Microsoft Edge, or Internet Explorer 11 on Windows Server 2012 R2 (needed only for the UI Analyst). | ☐ |
 | Java | See 0.2. | ☐ |
 | Network | HTTPS (443) to the APIM gateway; HTTP(S) to the UAT application URL. **No other internet access is needed.** | ☐ |
 
 If the application server is under business load, run the tools outside business hours, or use another VM in the same network.
+
+### 0.1.1 Application server on Windows Server 2012 R2 (Internet Explorer 11)
+
+Windows Server 2012 R2 is older than the platforms some components support, so the work is split:
+
+| Tool | On Windows Server 2012 R2 | Why |
+|---|---|---|
+| Legacy Decompiler | **Runs** (with the server's Java 8 or a portable JDK 17) | Python 3.12 supports Windows Server 2012 R2 |
+| AI UI Analyst | **Runs**, with `"engine": "ie11"` (Internet Explorer 11) and `"runtime": "direct"` | Edge IE mode and the agent runtime need Windows 10 / Server 2016 or later |
+| Source Code Analysis Agents | **Does not run.** Copy `work\decompiler-out` to a Windows 10/11 or Server 2016+ machine that reaches the APIM gateway and run the Code Analyst there | Its agent runtime (Node.js) needs Windows 10 / Server 2016 or later |
+
+Additional checks for a 2012 R2 server:
+
+| Item | Requirement | ✔ |
+|---|---|---|
+| Edition | Windows Server 2012 **R2** (6.3), x64, Server with a GUI. Plain Windows Server 2012 (6.2) is not supported by Python 3.12. | ☐ |
+| Windows updates | The Universal C Runtime update **KB2999226** (included in normal patching since 2016). Without it the executables fail with *api-ms-win-crt-runtime-l1-1-0.dll is missing*. Check: `Get-HotFix KB2999226` or the file `C:\Windows\System32\ucrtbase.dll`. | ☐ |
+| Internet Explorer | IE 11 (Help → About shows 11.0.x). Compatibility View settings stay as they are: with *Display intranet sites in Compatibility View* on, the analyst sees the application exactly as users do (typically document mode 7) and records the mode in the reports. | ☐ |
+| IE settings | One-time setup with `ie11-setup.ps1` (5.2, option C): administrator part once per machine, user part for the account that runs the analyst. | ☐ |
+| Certificates | The root CA of the APIM gateway in the Windows store. Old servers that are not updated may miss newer public roots (for example *DigiCert Global Root G2*); the UI Analyst also trusts the public roots bundled with it. | ☐ |
+| PowerShell | Version 4.0 is enough. The commands in this guide work on it; where a newer cmdlet is used, the 4.0 alternative is given. | ☐ |
+
+Tested: the `ie11` engine end-to-end (setup script, `check`, exploration of a frameset application with two roles, access check, design analysis) with Internet Explorer 11, IEDriverServer 4.14 and *Display intranet sites in Compatibility View* on, in document modes 5 (quirks) and 7, on Windows Server 2016. Windows Server 2012 R2 runs the same Internet Explorer 11 and driver; the executables rely on Python 3.12, which supports Windows Server 2012 R2. Run `check` first on your server.
 
 ### 0.2 Java for the Legacy Decompiler
 
@@ -123,7 +146,7 @@ Ask the application server administrator for a **read-only copy of exactly what 
 | Test accounts | **One account per role**, with exactly that role's access, **without MFA and CAPTCHA**, not used by people during the run (parallel sessions can log each other out). For SSO / Windows Integrated Authentication: one Windows account per role. | ☐ |
 | Lockout | Known lockout threshold (`check` signs in once per role). | ☐ |
 | Search values | A few valid identifiers that search screens accept (for example customer or order numbers), so screens behind a search can be reached. | ☐ |
-| Browser compatibility | Does the application work in **modern Edge**, or only in **Internet Explorer**? (IE-only needs a one-time administrator setup; see 5.2.) | ☐ |
+| Browser compatibility | Does the application work in **modern Edge**, or only in **Internet Explorer**? Which **Compatibility View** settings do users have (for example *Display intranet sites in Compatibility View*)? (IE needs a one-time setup; see 5.2.) | ☐ |
 
 ### 0.6 Approvals
 
@@ -182,6 +205,9 @@ Transfer `modernisation.zip` (about 180 MB) to the target machine through your a
 ```powershell
 Unblock-File .\modernisation.zip              # otherwise Windows may block the extracted executables
 Expand-Archive .\modernisation.zip -DestinationPath D:\
+# PowerShell 4 (Windows Server 2012 R2) has no Expand-Archive; use instead:
+#   Add-Type -AssemblyName System.IO.Compression.FileSystem
+#   [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\modernisation.zip", 'D:\')
 cd D:\modernisation
 $bad = Get-Content SHA256SUMS.txt | ForEach-Object { $h, $f = $_ -split '  ', 2; if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $h) { "MISMATCH $f" } }
 if ($bad) { $bad } else { 'all files verified' }
@@ -193,7 +219,7 @@ if ($bad) { $bad } else { 'all files verified' }
 D:\modernisation
 ├─ legacy-decompiler\      legacy-decompiler.exe, tools\ (decompiler jars)
 ├─ code-analyst\           code-analyst.exe
-├─ ui-analyst\             ui-analyst.exe, drivers\IEDriverServer.exe
+├─ ui-analyst\             ui-analyst.exe, drivers\IEDriverServer.exe, ie11-setup.ps1
 ├─ copilot-runtime\        agent runtime used by both AI tools (found automatically)
 ├─ config\                 decompiler.json, code-analysis.json, ui-agent.json
 ├─ input\                  put the WAR/EAR here
@@ -267,7 +293,7 @@ Example `ai` block (Code Analyst; the UI Analyst block is the same plus its `run
 The key is read only from an environment variable of the current PowerShell window, never from a file:
 
 ```powershell
-$env:AZURE_OPENAI_API_KEY = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'APIM subscription key')).Password
+$env:AZURE_OPENAI_API_KEY = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'APIM subscription key'))).Password
 ```
 
 Run all later commands **in the same window**. If you open a new window, set the key again. (A permanent user variable created with `setx` is stored unencrypted in the user profile; use it only if your policy allows.)
@@ -466,7 +492,7 @@ Every rule and finding quotes the code it is based on; the quote was checked aga
 | `app.sample_values` | Valid search values per field label, for example `{"customer id": ["12345"], "order number": ["A-1001"]}` |
 | `app.modules` | Optional functional areas, for example `["Customers", "Orders", "Administration"]`; `[]` lets the analyst name them |
 | `app.start_paths` | Optional extra paths relative to `base_url`, for example `["/reports/daily.do"]` |
-| `browser.engine` | `edge` (modern Edge) or `ie` (Edge in Internet Explorer mode); see 5.2 |
+| `browser.engine` | `edge` (modern Edge), `ie` (Edge in Internet Explorer mode) or `ie11` (Internet Explorer 11, Windows Server 2012 R2); see 5.2 |
 | `browser.proxy` | `direct` (default), `system`, or `host:port` |
 | `login.mode` | `form` (user name + password), `sso` (Windows / single sign-on) or `none` |
 | `login.username_selector`, `password_selector`, `submit_selector` | Only if `check` cannot find the sign-in form: CSS selectors, for example `#userId`, `input[name=pwd]`, `#loginBtn` |
@@ -476,7 +502,7 @@ Every rule and finding quotes the code it is based on; the quote was checked aga
 | `limits.max_steps_per_role` | Browser actions per role. **30 for the first run**, then 150–300. |
 | `limits.max_minutes`, `limits.max_llm_calls` | Time and call budget per run |
 | `design.target_design_system` | Target for the UI component mapping (default Fluent UI React v9) |
-| `ai.*` | From Phase 2. `ai.runtime`: `direct` (default, fewer tokens) or `copilot` (agent runtime; needs `/responses`). |
+| `ai.*` | From Phase 2. `ai.runtime`: `direct` (default, fewer tokens) or `copilot` (agent runtime; needs `/responses` and Windows 10 / Server 2016 or later). On Windows Server 2012 R2 keep `direct`. |
 
 Example `roles` block and passwords:
 
@@ -489,19 +515,22 @@ Example `roles` block and passwords:
 ```
 
 ```powershell
-$env:UIA_PWD_OPERATOR = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'operator password')).Password
-$env:UIA_PWD_APPROVER = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'approver password')).Password
-$env:UIA_PWD_ADMIN    = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'admin password')).Password
+$env:UIA_PWD_OPERATOR = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'operator password'))).Password
+$env:UIA_PWD_APPROVER = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'approver password'))).Password
+$env:UIA_PWD_ADMIN    = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'admin password'))).Password
 ```
 
 ### 5.2 Choose the browser engine
 
-| Application works in… | Use | Setup |
-|---|---|---|
-| Modern Edge | `"engine": "edge"` | None |
-| Internet Explorer only | `"engine": "ie"` | One-time administrator setup below |
+| Application works in… | Machine | Use | Setup |
+|---|---|---|---|
+| Modern Edge | Windows 10/11, Server 2016+ | `"engine": "edge"` | None |
+| Internet Explorer only | Windows 10/11, Server 2016+ with Edge | `"engine": "ie"` (Edge in IE mode) | B below |
+| Internet Explorer only | **Windows Server 2012 R2** (IE 11, no Edge) | `"engine": "ie11"` | C below |
 
-IE mode setup (administrator, once per machine; or by Group Policy):
+Both IE engines use the bundled `ui-analyst\drivers\IEDriverServer.exe` (`browser.iedriver_path`), honour the user's Compatibility View settings and need an interactive desktop session. `check` reads the IE settings of the current account and prints `ok`, `WARN` or `FAIL` for each, with the fix.
+
+**B. Edge IE mode setup** (administrator, once per machine; or by Group Policy):
 
 ```powershell
 # 1. Allow Internet Explorer mode in Edge
@@ -519,6 +548,36 @@ Then, for the account that runs the analyst:
 5. Allow pop-ups for the application URL. Keep zoom at 100% and display scaling at 100%.
 
 `browser.iedriver_path` already points at the bundled `ui-analyst\drivers\IEDriverServer.exe`.
+
+**C. Internet Explorer 11 on Windows Server 2012 R2** (`"engine": "ie11"`). The script `ui-analyst\ie11-setup.ps1` (PowerShell 4 compatible) applies the settings; add `-WhatIf` to see the changes first.
+
+```powershell
+cd D:\modernisation\ui-analyst
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+# 1. As administrator, once per machine: IE driver key (FEATURE_BFCACHE), IE Enhanced Security Configuration off,
+#    no IE first-run dialog. Accounts signed in at that moment must sign out and in again.
+.\ie11-setup.ps1 -Machine
+# 2. As the Windows account that runs the analyst (normal PowerShell, no administrator rights):
+.\ie11-setup.ps1 -IntranetSite <uat-host>          # for example -IntranetSite app-uat.corp.local
+```
+
+The user part sets Protected Mode to the same value in all four zones (off by default; `-ProtectedMode On` for all on), turns Enhanced Protected Mode off and sets the zoom to 100%. `-IntranetSite` adds the application host to the **Local intranet** zone, which is how users normally reach it, so that the *Display intranet sites in Compatibility View* setting applies to the analyst too. Leave it out if the users' PCs place the application in another zone. The script never changes Compatibility View settings.
+
+If the same settings are enforced by Group Policy, the policy wins; `check` shows the effective values. If Protected Mode cannot be made equal in all zones, set `"ignore_protected_mode_settings": true` in the `browser` block (less reliable). Also keep display scaling at 100% and allow pop-ups for the application URL.
+
+Example `browser` and `ai` settings for Windows Server 2012 R2:
+
+```json
+"browser": {
+  "engine": "ie11",
+  "iedriver_path": "..\\ui-analyst\\drivers\\IEDriverServer.exe",
+  "ignore_protected_mode_settings": false,
+  "proxy": "direct",
+  "page_timeout_s": 60,
+  "window": [1600, 1000]
+},
+"ai": { "runtime": "direct", "...": "APIM settings from Phase 2" }
+```
 
 ### 5.3 Check
 
@@ -540,6 +599,25 @@ READY
 ```
 
 `check` signs in once per role (mind the lockout threshold). If a login fails, see the troubleshooting table.
+
+With `"engine": "ie11"` the browser step lists the Internet Explorer settings, and each login shows the document mode the application rendered in (5 = quirks mode, 7 = IE 7 / Compatibility View):
+
+```text
+[2/3] browser engine 'ie11'
+      [ok  ] Internet Explorer 11.0.x on Windows 6.3 build 9600
+      [ok  ] IEDriverServer at D:\modernisation\config\..\ui-analyst\drivers\IEDriverServer.exe
+      [ok  ] FEATURE_BFCACHE iexplore.exe = 0
+      [ok  ] Protected Mode off in all four zones
+      [ok  ] Enhanced Protected Mode off
+      [ok  ] IE Enhanced Security Configuration off for users
+      [ok  ] IE zoom 100%
+      [ok  ] display scaling 100%
+      [ok  ] Compatibility View for intranet sites: on (...; kept as users see it)
+[3/3] login as operator ... ok (IE document mode 7)
+READY
+```
+
+Any `FAIL` line makes the result NOT READY and names the fix (usually: run `ie11-setup.ps1` again as the analysis account, or `-Machine` as administrator).
 
 ### 5.4 Pilot run, then full run
 
@@ -628,7 +706,14 @@ To share results outside the analysis machine, copy the HTML reports and JSON/CS
 | Component `INCOMPLETE` / plan missing | Code Analyst | Run the same command again (resumes) or `--only <component>` |
 | Configuration error about the endpoint in an unattended run | AI tools | No console to prompt: set `ai.endpoint` / `ai.model` in the file |
 | Login fails in `check` | UI Analyst | Verify the account in a normal browser; set `login.*_selector` and `login.success_text`; for SSO use `login.mode = "sso"` and run under that role's Windows account |
-| `Edge IE mode did not start` | UI Analyst | Complete 5.2 (policy, `FEATURE_BFCACHE`, IE ESC, Protected Mode); interactive, non-minimised session |
+| `Edge IE mode did not start` | UI Analyst | Complete 5.2 B (policy, `FEATURE_BFCACHE`, IE ESC, Protected Mode); interactive, non-minimised session |
+| `Internet Explorer 11 did not start` / `Unexpected error launching Internet Explorer` | UI Analyst (`ie11`) | Run `ie11-setup.ps1 -Machine` (administrator) and `ie11-setup.ps1` (analyst account), sign out and in, close all IE windows; `check` lists the setting that is still wrong |
+| `FAIL Protected Mode differs between zones` | UI Analyst (IE) | `ie11-setup.ps1` (or Internet Options → Security, same Protected Mode in all four zones); if policy forbids it, `"ignore_protected_mode_settings": true` |
+| Login hangs or the IE window stops responding after the first page | UI Analyst (IE) | `FEATURE_BFCACHE` missing (`ie11-setup.ps1 -Machine`), or an IE dialog (first-run, security warning) is open: close it and run again |
+| `api-ms-win-crt-runtime-l1-1-0.dll is missing` | all (Server 2012 R2) | Install Windows update KB2999226 (Universal C Runtime) |
+| `ai.runtime 'copilot' needs Windows 10 / Windows Server 2016 or newer` | UI Analyst (Server 2012 R2) | Set `ai.runtime` to `direct` |
+| Document mode in the report differs from what users see | UI Analyst (IE) | The application host is in another security zone for the analyst than for users: `ie11-setup.ps1 -IntranetSite <host>`, or align the zone with the users' Group Policy |
+| `CERTIFICATE_VERIFY_FAILED` on Server 2012 R2 | UI Analyst | The gateway's root CA is missing: import it into *Trusted Root Certification Authorities* of the computer |
 | Session start takes ~2 minutes | UI Analyst | Keep `browser.proxy = "direct"` or set an explicit `host:port` |
 | Blank screenshots | UI Analyst | The RDP window was minimised; keep it open |
 | Screens behind a search never reached | UI Analyst | Add `app.sample_values` |

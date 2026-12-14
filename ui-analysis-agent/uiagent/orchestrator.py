@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from uiagent import browser as browser_factory
 from uiagent import design, report
@@ -48,6 +49,7 @@ class Orchestrator:
         self.pages: dict[str, str] = {}
         self.runtime = cfg["ai"].get("runtime", "direct")
         self._blocked_keys = {(x["role"], x["screen"], x["element"]) for x in self.state.blocked}
+        self._static_frames: dict[str, set[str]] = {}
         for name, values in (cfg["app"].get("sample_values") or {}).items():
             bucket = self.state.known_values.setdefault(name, [])
             bucket += [str(v) for v in values if str(v) not in bucket]
@@ -133,8 +135,17 @@ class Orchestrator:
             finally:
                 self._save()
 
+    def _content_url(self, role: str, obs: dict) -> str:
+        """URL that identifies the screen: in a frameset, the in-scope frame that differs from the role's landing frames
+        (menu and header frames stay the same), so the access check can open that page directly."""
+        frames = [u for u in obs.get("frame_urls") or [] if urlsplit(u).netloc == urlsplit(self.base).netloc]
+        static = self._static_frames.setdefault(role, {url_pattern(u, self.base) for u in frames})
+        changed = [u for u in frames if url_pattern(u, self.base) not in static]
+        return changed[-1] if changed else obs["url"]
+
     def _register(self, b, role: str, obs: dict, analyse: bool = True) -> Screen:
         sig = screen_signature(obs, self.base)
+        content_url = self._content_url(role, obs)
         page, _, _ = condense(obs, self.base, tables=self.cfg["ai"].get("send_table_samples", True),
                               mask=self.cfg["safety"].get("mask_patterns_in_prompts", True))
         shot = self.out / "screenshots" / role / f"{sig}.png"
@@ -145,9 +156,9 @@ class Orchestrator:
             except Exception as exc:  # noqa: BLE001
                 log.warning("screenshot failed: %s", exc)
         if screen is None:
-            screen = Screen(sig=sig, url_pattern=url_pattern(obs["url"], self.base), title=obs.get("title", ""),
+            screen = Screen(sig=sig, url_pattern=url_pattern(content_url, self.base), title=obs.get("title", ""),
                             heading=(obs.get("headings") or [""])[0], screenshot=str(shot.relative_to(self.out)), first_role=role,
-                            sample_url=obs["url"])
+                            sample_url=content_url)
             self.state.screens[sig] = screen
             self.pages[sig] = page
             log.info("[%s] new screen %s: %s", role, sig, screen.url_pattern)
@@ -157,7 +168,7 @@ class Orchestrator:
                     screen.analysis = self.analyst.analyse(role, page, shot if shot.exists() else None)
                 except RuntimeError as exc:
                     log.warning("analysis failed for %s: %s", sig, exc)
-        entry = screen.roles.setdefault(role, {"visits": 0, "url": obs["url"], "screenshot": str(shot.relative_to(self.out)),
+        entry = screen.roles.setdefault(role, {"visits": 0, "url": content_url, "screenshot": str(shot.relative_to(self.out)),
                                                "actions_visible": [], "menu_links": []})
         entry["visits"] += 1
         entry["actions_visible"] = sorted({(e.get("text") or e.get("name") or "")[:60] for e in obs["elements"]

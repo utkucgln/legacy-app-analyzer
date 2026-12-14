@@ -1,4 +1,4 @@
-"""Browser abstraction shared by the Edge IE-mode (Selenium) and Edge (Playwright) engines."""
+"""Browser abstraction shared by the IE engines (Edge IE mode, IE 11 desktop; Selenium) and the Edge engine (Playwright)."""
 from __future__ import annotations
 
 import re
@@ -228,10 +228,10 @@ class Browser(ABC):
 def create(cfg: dict) -> Browser:
     engine = cfg["browser"]["engine"]
     cfg["browser"].setdefault("initial_url", cfg["app"].get("login_url") or cfg["app"]["base_url"])
-    if engine == "ie":
+    if engine in ("ie", "ie11"):
         from uiagent.browser.iemode import IEModeBrowser
 
-        return IEModeBrowser(cfg["browser"])
+        return IEModeBrowser(cfg["browser"], standalone=engine == "ie11")
     from uiagent.browser.edge import EdgeBrowser
 
     return EdgeBrowser(cfg["browser"])

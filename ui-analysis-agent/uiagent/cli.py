@@ -83,21 +83,27 @@ def cmd_check(cfg: dict) -> int:
             print(f"      FAILED: {type(exc).__name__}: {exc}")
             print("      " + gateway_hint(str(exc)))
     print(f"[2/3] browser engine '{cfg['browser']['engine']}'")
+    if cfg["browser"]["engine"] in ("ie", "ie11"):
+        from uiagent.browser.ie_settings import preflight
+
+        for status, text in preflight(cfg["browser"], cfg["browser"]["engine"]):
+            print(f"      [{status:<4}] {text}")
+            ok = ok and status != "FAIL"
     for role, spec in cfg["roles"].items():
         b = browser_factory.create(cfg)
         try:
             b.start()
             print(f"[3/3] login as {role} ...", end=" ")
             success = LoginAgent(llm, cfg).login(b, role, spec.get("username", ""), config_mod.role_password(spec))
-            print("ok" if success else "FAILED")
+            mode = b.document_mode() if hasattr(b, "document_mode") else None
+            print(("ok" if success else "FAILED") + (f" (IE document mode {mode})" if mode else ""))
             ok = ok and success
         except Exception as exc:  # noqa: BLE001
             ok = False
             print(f"FAILED: {exc}")
-            if cfg["browser"]["engine"] == "ie":
-                print("      IE mode checklist: Edge installed at browser.edge_path; IE mode allowed by policy; "
-                      "IEDriverServer reachable (iedriver_path or Selenium Manager download); Protected Mode identical "
-                      "for all zones (or ignore_protected_mode_settings); zoom 100%.")
+            if cfg["browser"]["engine"] in ("ie", "ie11"):
+                print("      Fix the FAIL/WARN lines above; run in an interactive desktop session that is not minimised; "
+                      "IEDriverServer reachable (browser.iedriver_path).")
         finally:
             try:
                 b.stop()

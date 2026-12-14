@@ -5,6 +5,7 @@ import base64
 import http.client
 import json
 import logging
+import ssl
 import threading
 import time
 import urllib.error
@@ -17,6 +18,22 @@ log = logging.getLogger("uiagent.llm")
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Windows certificate store (internal CAs, TLS inspection) plus the bundled public roots.
+
+    Python only reads roots already installed in the Windows store; servers that do not receive root certificate updates
+    (for example Windows Server 2012 R2) may miss the roots that Azure endpoints chain to.
+    """
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        ctx.load_verify_locations(certifi.where())
+    except (ImportError, OSError):
+        pass
+    return ctx
 
 
 class LLM:
@@ -33,6 +50,7 @@ class LLM:
         self.calls_log = calls_log
         self._lock = threading.Lock()
         self._headers = {"Content-Type": "application/json", **request_headers(ai)}
+        self._ssl = _ssl_context()
 
     def structured(self, agent: str, system: str, user: str, schema_name: str, schema: dict, *,
                    images: list[Path] | None = None, max_tokens: int = 4000) -> dict:
@@ -56,7 +74,7 @@ class LLM:
             started = time.monotonic()
             req = urllib.request.Request(self.url, data=body, method="POST", headers=self._headers)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - operator-configured https endpoint
+                with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:  # noqa: S310 - operator-configured https endpoint
                     payload = json.loads(resp.read().decode("utf-8"))
                 usage = payload.get("usage") or {}
                 self.prompt_tokens += usage.get("prompt_tokens") or 0

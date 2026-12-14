@@ -6,7 +6,7 @@ This folder runs on the application server (Windows x64) **without Python, pip o
 |---|---|
 | `legacy-decompiler\` | `legacy-decompiler.exe` and the decompiler jars (`tools\`). Needs a Java runtime on the server (see step 2). |
 | `code-analyst\` | `code-analyst.exe`: Source Code Analysis Agents. |
-| `ui-analyst\` | `ui-analyst.exe`: AI UI Analyst, with `drivers\IEDriverServer.exe` (Edge IE mode) and the Playwright engine (standard Edge). |
+| `ui-analyst\` | `ui-analyst.exe`: AI UI Analyst, with `drivers\IEDriverServer.exe` (Edge IE mode and Internet Explorer 11), `ie11-setup.ps1` and the Playwright engine (standard Edge). |
 | `copilot-runtime\` | GitHub Copilot SDK runtime, shared by both AI tools and found automatically. |
 | `config\` | Configuration templates. Relative paths are resolved against this folder. |
 | `input\` | Put the copy of the deployed WAR/EAR here (the templates expect `app.war`; change `artifact` for another name). |
@@ -60,7 +60,7 @@ Both AI tools read the same `ai` block. Ask the APIM team for:
 The **APIM subscription key** goes only into an environment variable of the console session, never into a file:
 
 ```powershell
-$env:AZURE_OPENAI_API_KEY = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'APIM subscription key')).Password
+$env:AZURE_OPENAI_API_KEY = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'APIM subscription key'))).Password
 ```
 
 The tools send this key only in the configured header. They never send a Windows or Azure CLI identity token to the gateway.
@@ -114,6 +114,7 @@ Set each role's password in the console session, for example `$env:UIA_PWD_OPERA
 
 - **`browser.engine = "edge"`** (template default: standard Edge, no driver, no registry changes) works if the application renders in modern Edge.
 - **`browser.engine = "ie"`** (Edge IE mode, for pages that only work in Internet Explorer) needs one-time machine settings that require an administrator: the IE mode policy, the `FEATURE_BFCACHE` registry key, IE ESC off for the account, and consistent Protected Mode. See `ui-analysis-agent/PREREQUISITES.md` in the repository. `drivers\IEDriverServer.exe` is already configured.
+- **`browser.engine = "ie11"`** (Internet Explorer 11 itself, for Windows Server 2012 R2, which has no Edge): run `ui-analyst\ie11-setup.ps1 -Machine` once as administrator, then `ui-analyst\ie11-setup.ps1 -IntranetSite <uat-host>` as the analysis account. Keep `ai.runtime = "direct"`. Compatibility View settings are left as they are; the reports record the document mode the pages rendered in.
 - Run in an interactive desktop session (console or a non-minimised RDP window).
 
 ```powershell

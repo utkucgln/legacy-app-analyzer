@@ -214,10 +214,14 @@ def validate(cfg: dict) -> None:
         problems.append("app.base_url is required")
     if not cfg["roles"]:
         problems.append("at least one role is required")
-    if cfg["browser"]["engine"] not in ("ie", "edge"):
-        problems.append("browser.engine must be 'ie' (Edge IE mode) or 'edge'")
+    if cfg["browser"]["engine"] not in ("ie", "ie11", "edge"):
+        problems.append("browser.engine must be 'ie11' (Internet Explorer 11 desktop, e.g. Windows Server 2012 R2), "
+                        "'ie' (Edge in IE mode) or 'edge'")
     if cfg["ai"]["runtime"] not in ("direct", "copilot"):
         problems.append("ai.runtime must be 'direct' (built-in orchestrator) or 'copilot' (GitHub Copilot SDK runtime)")
+    elif cfg["ai"]["runtime"] == "copilot" and os.name == "nt" and sys.getwindowsversion().major < 10:
+        problems.append("ai.runtime 'copilot' needs Windows 10 / Windows Server 2016 or newer (the runtime is Node.js based); "
+                        "use ai.runtime = 'direct' on this server")
     if cfg["safety"]["mode"] not in ("read_only", "probe", "full"):
         problems.append("safety.mode must be read_only, probe or full")
     if not cfg["ai"]["endpoint"] or not cfg["ai"]["model"]:

@@ -2,7 +2,7 @@
 
 The AI UI Analyst is a multi-agent explorer for legacy web applications. For each business role it:
 
-- signs in to the application (Edge in Internet Explorer mode, or standard Edge);
+- signs in to the application (standard Edge, Edge in Internet Explorer mode, or Internet Explorer 11 on Windows Server 2012 R2);
 - explores the screens safely and records the screens, fields, actions and navigation;
 - checks which screens each role can and cannot reach;
 - produces a functional and UI design analysis for modernisation.
@@ -54,7 +54,7 @@ Single executable folder (no Python on the target, for example the application s
 
 | Key | Default | Meaning |
 |---|---|---|
-| `browser.engine` | `ie` | `ie` = Edge IE mode (Selenium IEDriver), for pages that only work in Internet Explorer; `edge` = standard Edge (Playwright), with no driver and no administrator setup. |
+| `browser.engine` | `ie` | `ie` = Edge IE mode (Selenium IEDriver), for pages that only work in Internet Explorer; `ie11` = the Internet Explorer 11 desktop browser (same driver), for Windows Server 2012 R2 and other machines without Edge, prepared with `ie11-setup.ps1`; `edge` = standard Edge (Playwright), with no driver and no administrator setup. Both IE engines keep the user's Compatibility View settings and record the document mode. |
 | `app.start_paths` | `[]` | Extra paths relative to `app.base_url` (for example `"/reports/daily.do"`): given to the planner as entry hints and tried in the access check, like the declared actions. |
 | `app.modules` | `[]` | Functional areas used to classify screens; empty means free classification. |
 | `login.mode` | `form` | `form` (user name/password form), `sso` (already signed in by Windows/SSO) or `none`. |
@@ -110,6 +110,7 @@ Useful options:
 | Symptom | Fix |
 |---|---|
 | `Edge IE mode did not start` | Check the IE mode policy, IE ESC (off for the account), Protected Mode consistency, the `FEATURE_BFCACHE` key and `browser.iedriver_path`. Make sure the session is interactive and not minimised. |
+| `Internet Explorer 11 did not start` | Run `ie11-setup.ps1 -Machine` (administrator) and `ie11-setup.ps1` (analysis account), sign out and in, close all IE windows. `check` lists the setting that is still wrong. |
 | Session start takes about 2 minutes | Keep `browser.proxy = "direct"`, or set an explicit `host:port`. |
 | Blank screenshots | The RDP window was minimised. Keep it open, or use the console session. |
 | HTTP 401 / HTTP 403 from the model | Check `AZURE_OPENAI_API_KEY`, the endpoint and the deployment name. The resource must allow key authentication, and its firewall must admit the VM (or use the private endpoint). Behind API Management, `ai.auth_header` must match the API's subscription key header, and the key is the APIM subscription key. |

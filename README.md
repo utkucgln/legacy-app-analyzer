@@ -25,7 +25,7 @@ Each one has its own installer, configuration, README and **PREREQUISITES**. The
 
 | Package | Folder | What it does | Uses AI | Touches the application VM |
 |---|---|---|---|---|
-| **AI UI Analyst** | [ui-analysis-agent](ui-analysis-agent/README.md) | Signs in as each business role through Edge (standard or IE mode). Explores the screens safely in read-only mode and checks role access. Produces a functional and UI design analysis for modernisation. | Yes (Azure OpenAI; optional Copilot SDK runtime) | Browser access to a **UAT** instance with test accounts |
+| **AI UI Analyst** | [ui-analysis-agent](ui-analysis-agent/README.md) | Signs in as each business role through Edge (standard or IE mode) or Internet Explorer 11. Explores the screens safely in read-only mode and checks role access. Produces a functional and UI design analysis for modernisation. | Yes (Azure OpenAI; optional Copilot SDK runtime) | Browser access to a **UAT** instance with test accounts |
 | **Legacy Decompiler** | [code-decompiler](code-decompiler/README.md) | Extracts descriptors, configuration, SQL, integrations and entry points from the deployed WAR/EAR. Reconstructs the source with three decompilers and measures their fidelity. | No (deterministic, offline) | A read-only **copy** of the deployed artifact |
 | **Source Code Analysis Agents** | [source-code-analysis-agent](source-code-analysis-agent/README.md) | Architect, component, cross-cutting and planner agents analyse the decompiled or original source. They produce verified business rules, findings, component assessments and a migration plan. | Yes (Azure OpenAI through the GitHub Copilot SDK runtime) | None |
 
@@ -54,10 +54,11 @@ flowchart LR
 
 | | AI UI Analyst | Legacy Decompiler | Source Code Analysis Agents |
 |---|---|---|---|
-| Windows Server 2019/2022 x64 | Desktop Experience, interactive session | Core or Desktop | Core or Desktop |
+| Windows Server 2016/2019/2022 x64 | Desktop Experience, interactive session | Core or Desktop | Core or Desktop |
+| Windows Server 2012 R2 x64 (KB2999226) | Yes: `engine = "ie11"`, `ai.runtime = "direct"` | Yes | No (Node.js-based runtime needs Server 2016+); run it on another machine |
 | Python | 3.12 x64 (none with the executable build) | 3.10+ (none with the executable build) | 3.12 x64 (none with the executable build) |
 | Java | none | JDK 17/21 recommended (portable ZIP is fine); Java 8 JDK or JRE works with documented reductions | none |
-| Browser | Edge; IE mode settings (administrator, once) and IEDriverServer for `engine = "ie"` | none | none |
+| Browser | Edge; IE mode settings (administrator, once) and IEDriverServer for `engine = "ie"`; Internet Explorer 11 and `ie11-setup.ps1` for `engine = "ie11"` | none | none |
 | Other tools | Optional: Playwright, Copilot runtime (both in the executable build) | Optional: `syft.exe`, `gitleaks.exe` | Copilot runtime (`copilot-runtime.exe`, in the executable build) |
 | Azure OpenAI (existing, direct or via APIM) | Endpoint or APIM URL, deployment (vision, structured outputs), key in `AZURE_OPENAI_API_KEY` | none | Endpoint or APIM URL, deployment (Responses API, tool calling), key in `AZURE_OPENAI_API_KEY` |
 | Application VM | UAT URL, one test account per role, no MFA/CAPTCHA | Read-only copy of the deployed artifact plus SHA-256 hash | none |

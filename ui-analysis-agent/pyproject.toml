@@ -7,7 +7,7 @@ name = "ai-ui-analyst"
 version = "1.0.0"
 description = "Multi-agent AI exploration of legacy web applications (Edge IE mode or Edge) with role-based access analysis."
 requires-python = ">=3.10"
-dependencies = ["selenium>=4.20"]
+dependencies = ["selenium>=4.20", "certifi"]
 
 [project.optional-dependencies]
 edge = ["playwright>=1.45"]

@@ -1,4 +1,5 @@
-"""Engine 'ie': Microsoft Edge in Internet Explorer mode, driven by Selenium's IEDriverServer (Windows only)."""
+"""Engines 'ie' (Microsoft Edge in Internet Explorer mode) and 'ie11' (the Internet Explorer 11 desktop browser, for example on
+Windows Server 2012 R2), both driven by Selenium's IEDriverServer (Windows only)."""
 from __future__ import annotations
 
 import logging
@@ -37,6 +38,36 @@ _SWEEP = ("$live = @(Get-Process IEDriverServer -ErrorAction SilentlyContinue | 
           "ForEach-Object { taskkill /PID $_.ProcessId /F | Out-Null; $_.ProcessId }")
 
 
+# Sets a field value and raises the events legacy pages listen for; fireEvent covers document modes 5-8.
+_SET_VALUE_JS = """
+var el = arguments[0], v = arguments[1], names = ['keydown', 'keypress', 'keyup', 'input', 'change'];
+if (el.maxLength > 0 && el.maxLength < v.length) { v = v.substring(0, el.maxLength); }
+el.value = v;
+for (var i = 0; i < names.length; i++) {
+  try {
+    if (document.createEvent) { var ev = document.createEvent('HTMLEvents'); ev.initEvent(names[i], true, true); el.dispatchEvent(ev); }
+    else if (names[i] !== 'input') { el.fireEvent('on' + names[i]); }
+  } catch (e) {}
+}
+"""
+
+_SELECT_JS = """
+var el = arguments[0], want = arguments[1], i, t;
+for (i = 0; i < el.options.length; i++) {
+  t = el.options[i].text.replace(/^\\s+|\\s+$/g, '');
+  if (el.options[i].value === want || t === want) {
+    el.selectedIndex = i;
+    try {
+      if (document.createEvent) { var ev = document.createEvent('HTMLEvents'); ev.initEvent('change', true, true); el.dispatchEvent(ev); }
+      else { el.fireEvent('onchange'); }
+    } catch (e) {}
+    return true;
+  }
+}
+return false;
+"""
+
+
 def _sweep_orphans() -> int:
     """Stop IE-mode Edge trees whose IEDriverServer has exited; they make the next session start stall."""
     try:
@@ -50,8 +81,11 @@ def _sweep_orphans() -> int:
 class IEModeBrowser(Browser):
     engine = "ie"
 
-    def __init__(self, cfg: dict) -> None:
+    def __init__(self, cfg: dict, standalone: bool = False) -> None:
         self.cfg = cfg
+        self.standalone = standalone
+        self.engine = "ie11" if standalone else "ie"
+        self.label = "Internet Explorer 11" if standalone else "Edge IE mode"
         self.driver = None
         self.main_handle: str | None = None
         self.dialogs: list[dict] = []
@@ -63,13 +97,15 @@ class IEModeBrowser(Browser):
         from selenium.webdriver.ie.service import Service
 
         opts = Options()
-        opts.attach_to_edge_chrome = True
-        opts.edge_executable_path = self.cfg["edge_path"]
+        if not self.standalone:
+            opts.attach_to_edge_chrome = True
+            opts.edge_executable_path = self.cfg["edge_path"]
         opts.ignore_zoom_level = True
         opts.native_events = False
         opts.page_load_strategy = "normal"
         opts.set_capability("unhandledPromptBehavior", "ignore")
         if self.cfg.get("initial_url"):
+            # Opening the application directly avoids a Protected Mode zone change from the driver's localhost start page.
             opts.initial_browser_url = self.cfg["initial_url"]
         # With system settings, WinINet proxy auto-detection stalled session start for ~2 minutes.
         proxy = self.cfg.get("proxy") or "direct"
@@ -82,7 +118,7 @@ class IEModeBrowser(Browser):
         args = ["--log-level=DEBUG", f"--log-file={self.cfg['iedriver_log']}"] if self.cfg.get("iedriver_log") else None
         timeout = int(self.cfg.get("start_timeout_s", 60))
         for attempt in (1, 2):
-            swept = _sweep_orphans()
+            swept = 0 if self.standalone else _sweep_orphans()
             if swept:
                 log.info("stopped %d orphaned IE-mode Edge windows from earlier sessions", swept)
             service = Service(executable_path=self.cfg["iedriver_path"], service_args=args) if self.cfg.get("iedriver_path") else Service(service_args=args)
@@ -94,14 +130,15 @@ class IEModeBrowser(Browser):
             if driver is not None and not isinstance(driver, Exception):
                 self.driver = driver
                 break
-            reason = str(driver)[:200] if driver is not None else f"no IE-mode session after {timeout}s"
+            reason = str(driver)[:200] if driver is not None else f"no {self.label} session after {timeout}s"
             proc = getattr(service, "process", None)  # Selenium 4.4x+ does not set it when the driver failed to start
             if proc:
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
-            _sweep_orphans()
+            if not self.standalone:
+                _sweep_orphans()
             if attempt == 2:
-                raise RuntimeError(f"Edge IE mode did not start: {reason}")
-            log.warning("IE-mode start failed (%s); retrying once", reason)
+                raise RuntimeError(f"{self.label} did not start: {reason}")
+            log.warning("%s start failed (%s); retrying once", self.label, reason)
         self.driver.set_page_load_timeout(int(self.cfg.get("page_timeout_s", 60)))
         w, h = self.cfg.get("window", [1600, 1000])
         try:
@@ -134,6 +171,15 @@ class IEModeBrowser(Browser):
             return self.driver.current_url
         except Exception:  # noqa: BLE001
             return ""
+
+    def document_mode(self) -> int | None:
+        """IE document mode of the current top page (7 = IE7, which Compatibility View uses for intranet sites)."""
+        try:
+            self.driver.switch_to.default_content()
+            mode = self.driver.execute_script("return document.documentMode || null;")
+            return int(mode) if mode else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def back(self) -> None:
         if self.close_popup():
@@ -227,18 +273,31 @@ class IEModeBrowser(Browser):
 
     def fill(self, element_id: str, value: str) -> None:
         el = self._element(element_id)
-        el.clear()
-        el.send_keys(value)
+        try:
+            el.clear()
+            el.send_keys(value)
+        except Exception as exc:  # noqa: BLE001 - fall back to setting the value by script
+            log.debug("typing into %s failed: %s", element_id, exc)
+        # Synthetic typing can leave fields empty in IE 11 (seen with quirks / IE7 document modes on Windows Server).
+        # get_attribute() injects a script that fails in quirks mode, so the value is read directly.
+        if (self.driver.execute_script("return arguments[0].value;", el) or "") != value:
+            self.driver.execute_script(_SET_VALUE_JS, el, value)
         self.driver.switch_to.default_content()
 
     def select(self, element_id: str, value: str) -> None:
         from selenium.webdriver.support.ui import Select
 
-        sel = Select(self._element(element_id))
+        el = self._element(element_id)
         try:
-            sel.select_by_value(value)
-        except Exception:  # noqa: BLE001
-            sel.select_by_visible_text(value)
+            sel = Select(el)
+            try:
+                sel.select_by_value(value)
+            except Exception:  # noqa: BLE001
+                sel.select_by_visible_text(value)
+        except Exception as exc:  # noqa: BLE001 - Selenium's helpers can fail in quirks document mode
+            log.debug("Select on %s failed (%s); selecting by script", element_id, exc)
+            if not self.driver.execute_script(_SELECT_JS, el, value):
+                raise LookupError(f"option {value!r} not found in {element_id}") from exc
         self.driver.switch_to.default_content()
 
     def screenshot(self, path: Path) -> None:
