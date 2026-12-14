@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from uiagent import browser as browser_factory
-from uiagent import design, report
+from uiagent import components, design, report
 from uiagent.agents.analyst import Analyst
 from uiagent.agents.comparator import Comparator
 from uiagent.agents.guard import Guard
@@ -76,6 +76,8 @@ class Orchestrator:
             if self.state.comparison is None:
                 self.state.comparison = self.comparator.compare(self.matrix(), self.screen_summaries())
                 self._save()
+            if phases.get("components", True):
+                self.components_summary = components.ComponentAnalysis(self).run()
             if phases.get("design", True):
                 self.design_summary = design.DesignAnalysis(self).run()
         except BudgetExceeded as exc:
@@ -168,6 +170,7 @@ class Orchestrator:
                     screen.analysis = self.analyst.analyse(role, page, shot if shot.exists() else None)
                 except RuntimeError as exc:
                     log.warning("analysis failed for %s: %s", sig, exc)
+        components.capture(self, b, sig, role)
         entry = screen.roles.setdefault(role, {"visits": 0, "url": content_url, "screenshot": str(shot.relative_to(self.out)),
                                                "actions_visible": [], "menu_links": []})
         entry["visits"] += 1

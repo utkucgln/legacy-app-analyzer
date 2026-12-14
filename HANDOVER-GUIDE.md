@@ -636,6 +636,7 @@ Any `FAIL` line makes the result NOT READY and names the fix (usually: run `ie11
 | `run --roles a,b` | Run a subset of roles |
 | `run --runtime copilot` | Use the agent runtime for this run (more autonomous, more tokens) |
 | `design --redo` | Re-measure the screens and redo the design audit |
+| `components --redo` | Redo the AI component and feature analysis (measurements are kept) |
 | `report` / `report --no-ai` | Rebuild the reports from `state.json` |
 
 Do not use the mouse or keyboard in the analyst's browser window while it runs. Expect 1–3 minutes per new screen (screenshot + analysis) and 20–100 seconds per browser restart between roles.
@@ -646,6 +647,8 @@ Do not use the mouse or keyboard in the analyst's browser window while it runs. 
 |---|---|
 | `report.html` | **Start here.** Screens per role and module, navigation, role-access matrix, blocked actions, coverage |
 | `screens.json`, `screenshots\<role>\` | Screen inventory (purpose, fields, validations shown, actions) with one screenshot per screen |
+| `components\component-report.html` | **Component and feature analysis.** Feature catalogue per module; for every screen each button, link, field, list, radio group, grid, menu and form with its properties (required, length, format, options, defaults), behaviour (submits, confirms, opens pop-up, cascades), validations (from attributes and page scripts, with the exact messages) and availability per role; components that differ between roles |
+| `components\component-inventory.csv`, `features.csv`, `validation-rules.csv`, `role-differences.csv` | The same as datasets, for the specification of the new screens |
 | `role-matrix.csv` | Which role reaches which screen (crawl and direct-URL attempts) |
 | `blocked-actions.csv` | Data-changing actions the safety guard did **not** execute (evidence of each role's write capabilities) |
 | `transitions.csv` | Navigation graph |
@@ -655,7 +658,7 @@ Do not use the mouse or keyboard in the analyst's browser window while it runs. 
 
 If important screens are missing: add search values (`app.sample_values`), add paths (`app.start_paths`), raise `max_steps_per_role`, and run again with `--resume`.
 
-**Checkpoint 5:** `report.html` lists screens for every role, `role-matrix.csv` is plausible to the application owner, and `design\design-report.html` exists.
+**Checkpoint 5:** `report.html` lists screens for every role, `role-matrix.csv` is plausible to the application owner, and `components\component-report.html` and `design\design-report.html` exist.
 
 ---
 
@@ -666,9 +669,10 @@ Suggested review sessions:
 | Session | Participants | Material |
 |---|---|---|
 | Inventory and technical debt | Architect, application support | Decompiler `libraries.csv`, `entrypoints.csv`, `dead-code.csv`; Code Analyst architecture section |
-| Business rules | Business analyst, key users | Code Analyst `rules.json` / report rules section; UI Analyst screen validations. Confirm, correct or reject each rule. |
+| Business rules | Business analyst, key users | Code Analyst `rules.json` / report rules section; UI Analyst screen validations and `components\validation-rules.csv`. Confirm, correct or reject each rule. |
+| Features and screen specification | Business analyst, product owner, UX | UI Analyst `components\features.csv` and `component-report.html` (every control with its behaviour and validations) |
 | Security and risk | Security, architect | Code Analyst `findings.json` (by severity, with CWE) |
-| Access model | Application owner, security | UI Analyst `role-matrix.csv`, `blocked-actions.csv` |
+| Access model | Application owner, security | UI Analyst `role-matrix.csv`, `blocked-actions.csv`, `components\role-differences.csv` |
 | Target and migration plan | Architects, programme lead | Code Analyst migration waves, decisions, risks, quick wins; UI Analyst design mapping |
 
 AI-generated content is evidence-based but must be validated by people who know the application. Items marked *Probable* or *To verify* need confirmation.
@@ -741,7 +745,7 @@ Do not send decompiled source, screenshots or reports unless your data owner has
 
 **Is GitHub involved?** No GitHub account is used and nothing is sent to GitHub. The GitHub Copilot SDK runtime is used only as a local agent engine with your own model endpoint (bring your own key); its telemetry is disabled.
 
-**How much will it cost?** Code Analyst: about 80K input tokens per class. UI Analyst: a few thousand tokens per model call, roughly 5–15 calls per new screen with the `direct` runtime (about 45K tokens per screen with `copilot`). Run the pilots in 4.3 and 5.4 to measure your own figures.
+**How much will it cost?** Code Analyst: about 80K input tokens per class. UI Analyst: a few thousand tokens per model call, roughly 5–15 calls per new screen with the `direct` runtime (about 45K tokens per screen with `copilot`), plus one component-analysis call per screen (measured: about 4–8K tokens and 30 seconds per screen; more for screens with very many controls). Run the pilots in 4.3 and 5.4 to measure your own figures.
 
 **We obtained the original source later. What now?** Run the Code Analyst again with `input.source_dirs` (and optionally `input.decompiler_output` for the deterministic evidence) into a new `output_dir`, then compare the reports.
 
@@ -765,6 +769,7 @@ Do not send decompiled source, screenshots or reports unless your data owner has
 | UI preflight | `.\ui-analyst\ui-analyst.exe check --config config\ui-agent.json` |
 | UI exploration | `.\ui-analyst\ui-analyst.exe run --config config\ui-agent.json [--roles a,b] [--resume]` |
 | UI design analysis | `.\ui-analyst\ui-analyst.exe design --config config\ui-agent.json [--redo]` |
+| UI component and feature analysis | `.\ui-analyst\ui-analyst.exe components --config config\ui-agent.json [--redo]` |
 | Rebuild UI report | `.\ui-analyst\ui-analyst.exe report --config config\ui-agent.json [--no-ai]` |
 | Verbose logging | add `-v` before the command, for example `.\code-analyst\code-analyst.exe -v check --config …` |
 

@@ -119,11 +119,11 @@ Set each role's password in the console session, for example `$env:UIA_PWD_OPERA
 
 ```powershell
 .\ui-analyst\ui-analyst.exe check  --config config\ui-agent.json   # model + browser + login for every role -> READY
-.\ui-analyst\ui-analyst.exe run    --config config\ui-agent.json
+.\ui-analyst\ui-analyst.exe run    --config config\ui-agent.json   # exploration, access check, component and feature analysis
 .\ui-analyst\ui-analyst.exe design --config config\ui-agent.json
 ```
 
-The reports are `work\ui-analysis-out\report.html` and `work\ui-analysis-out\design\design-report.html`.
+The reports are `work\ui-analysis-out\report.html`, `work\ui-analysis-out\components\component-report.html` (every button, field, list, grid and menu with properties, behaviour, validations and per-role availability; feature catalogue) and `work\ui-analysis-out\design\design-report.html`.
 
 The analyst works in read-only mode: it never clicks save, submit, approve, delete or similar actions, and lists them in `blocked-actions.csv` instead. Use test accounts without MFA or CAPTCHA, and point it at a UAT instance, not at production, even when it runs on the same server.
 

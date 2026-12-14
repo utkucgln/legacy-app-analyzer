@@ -118,6 +118,8 @@ class RunState:
     design_raw: dict[str, dict] = field(default_factory=dict)
     design_audits: dict[str, dict] = field(default_factory=dict)
     design_system: dict | None = None
+    components_raw: dict[str, dict] = field(default_factory=dict)
+    component_analysis: dict[str, dict] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")

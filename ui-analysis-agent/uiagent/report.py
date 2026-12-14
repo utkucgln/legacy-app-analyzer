@@ -123,6 +123,9 @@ def _markdown(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
         lines += ["## Executive summary", "", narrative["executive_summary"], ""]
     if (Path(cfg["output_dir"]) / "design" / "design-report.md").exists():
         lines += ["UI design analysis (design system, components, accessibility, usability): [design/design-report.html](design/design-report.html)", ""]
+    if (Path(cfg["output_dir"]) / "components" / "component-report.md").exists():
+        lines += ["Component and feature analysis (every control with properties, behaviour, validations and per-role availability; "
+                  "feature catalogue): [components/component-report.html](components/component-report.html)", ""]
     lines += ["## Coverage", "", "| Metric | Value |", "|---|---|",
               f"| Unique screens | {coverage['screens_total']} |",
               *[f"| Screens reached by {r} | {n} |" for r, n in coverage["screens_per_role"].items()],
@@ -171,6 +174,10 @@ def _markdown(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
             lines.append("")
         if a.get("actions"):
             lines.append("Actions: " + ", ".join(f"{x['label']} ({x['kind']})" for x in a["actions"]))
+        features = (state.component_analysis.get(s.sig) or {}).get("features", [])
+        if features:
+            lines += ["", "Features:", *[f"- **{_md_escape(f['name'])}** ({f['type']}; {', '.join(f['roles'])}): {_md_escape(f['description'])}"
+                                         for f in features], ""]
         for r, entry in sorted(s.roles.items()):
             blocked = sorted({b["element"] for b in state.blocked if b["role"] == r and b["screen"] == s.sig})
             if blocked:
@@ -228,6 +235,10 @@ def _html(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
              f"{coverage['screens_total']} unique screens, roles: {e(', '.join(roles))}.</p>"]
     if narrative:
         parts.append(f"<h2>Executive summary</h2><p>{e(narrative['executive_summary'])}</p>")
+    links = [(f, t) for f, t in (("components/component-report.html", "Component and feature analysis"),
+                                 ("design/design-report.html", "UI design analysis")) if (Path(cfg["output_dir"]) / f).exists()]
+    if links:
+        parts.append("<p>" + " · ".join(f"<a href='{f}'>{t}</a>" for f, t in links) + "</p>")
     comp = state.comparison or {}
     if comp.get("findings"):
         parts.append("<h2>Findings</h2><table><tr><th>Severity</th><th>Finding</th><th>Roles</th></tr>")
@@ -259,6 +270,10 @@ def _html(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
             parts.append("</table>")
         if a.get("visible_rules"):
             parts.append("<ul>" + "".join(f"<li>{e(x)}</li>" for x in a["visible_rules"]) + "</ul>")
+        features = (state.component_analysis.get(s.sig) or {}).get("features", [])
+        if features:
+            parts.append("<p><b>Features</b></p><ul>" + "".join(f"<li><b>{e(f['name'])}</b> ({e(f['type'])}; {e(', '.join(f['roles']))}): "
+                                                             f"{e(f['description'])}</li>" for f in features) + "</ul>")
         parts.append("</div>")
     parts.append("</body></html>")
     return "".join(parts)

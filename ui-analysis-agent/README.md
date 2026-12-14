@@ -5,6 +5,7 @@ The AI UI Analyst is a multi-agent explorer for legacy web applications. For eac
 - signs in to the application (standard Edge, Edge in Internet Explorer mode, or Internet Explorer 11 on Windows Server 2012 R2);
 - explores the screens safely and records the screens, fields, actions and navigation;
 - checks which screens each role can and cannot reach;
+- inventories every component (buttons, links, fields, lists, radio groups, grids, menus, paging, forms) with its properties, behaviour, validations and per-role availability, and derives the features each screen offers;
 - produces a functional and UI design analysis for modernisation.
 
 Before installing, read [PREREQUISITES.md](PREREQUISITES.md).
@@ -19,6 +20,7 @@ Before installing, read [PREREQUISITES.md](PREREQUISITES.md).
 | Screen Analyst | Describes each screen: business purpose, fields, validations shown, actions and module. |
 | Judge / Comparator | Detect duplicate screens, compare what each role sees, and run the access check (direct URL attempts per role). |
 | Prober (optional) | In `probe` mode, submits invalid input to learn the validations. Use it only on a disposable test environment. |
+| Component Analyst | Explains every component measured on a screen (functional role, purpose, behaviour, validations, dependencies, business data, target component) and lists the screen's features with the roles that have them. |
 | Designer | Measures the UI and audits it: tokens, components, accessibility, usability and legacy technology. It maps the result to a target design system (default: Fluent UI React v9). |
 | Reporter | Writes the HTML and Markdown reports, the CSV/JSON datasets and `facts.json`. |
 
@@ -61,8 +63,10 @@ Single executable folder (no Python on the target, for example the application s
 | `browser.proxy` | `direct` | `direct`, `system`, or `host:port`. |
 | `safety.mode` | `read_only` | `read_only`, `probe` or `full`. Use `full` only on disposable environments. |
 | `limits.max_steps_per_role` / `max_minutes` / `max_llm_calls` | 150 / 240 / 2000 | Budgets per run. |
-| `phases` | explore, access_check, design, report on | Turn phases on or off. `probe` is off by default. |
-| `design.target_design_system` | Fluent UI React v9 | Target of the UI component mapping. |
+| `phases` | explore, access_check, components, design, report on | Turn phases on or off. `probe` is off by default. |
+| `components.max_screens` / `max_components_per_screen` | 200 / 150 | Screens analysed by the Component Analyst, and components sent to it per screen (visible ones first). The measured inventory itself is not limited by these. |
+| `components.max_output_tokens` | 12000 | Output budget of one component analysis call; raise it for screens with very many controls. |
+| `design.target_design_system` | Fluent UI React v9 | Target of the UI component mapping (also used by the Component Analyst). |
 | `ai.endpoint` / `ai.model` | prompt | Azure OpenAI endpoint, or API Management gateway URL + API URL suffix, and the deployment name. Precedence: environment variable, then config, then prompt. |
 | `ai.api_style` | `v1` | `v1`: `{endpoint}/openai/v1/chat/completions`. `deployments`: `{endpoint}/openai/deployments/<model>/chat/completions?api-version=…`, the classic route used by most **API Management** imports. `base_url`: the endpoint is an OpenAI-compatible base URL, used as is. |
 | `ai.api_version` | `2025-04-01-preview` | Used by `deployments` only. |
@@ -79,7 +83,8 @@ $env:AZURE_OPENAI_API_KEY = '<Azure OpenAI key>'
 $env:UIA_PWD_OPERATOR = '<operator password>'   # names come from roles.*.password_env
 $env:UIA_PWD_APPROVER = '<approver password>'
 .\.venv\Scripts\ui-analyst.exe check  --config my-app.json   # asks for endpoint/deployment if not configured; model, browser, login -> READY
-.\.venv\Scripts\ui-analyst.exe run    --config my-app.json   # explore all roles, access check, report
+.\.venv\Scripts\ui-analyst.exe run    --config my-app.json   # explore all roles, access check, component analysis, report
+.\.venv\Scripts\ui-analyst.exe components --config my-app.json   # (re)run the component and feature analysis only
 .\.venv\Scripts\ui-analyst.exe design --config my-app.json   # UI design analysis of the explored screens
 .\.venv\Scripts\ui-analyst.exe report --config my-app.json   # rebuild the report from state.json
 ```
@@ -90,6 +95,24 @@ Useful options:
 - `run --roles operator,approver` runs a subset of roles.
 - `run --runtime copilot` overrides `ai.runtime` for this run.
 - `design --redo` re-measures the screens and redoes the audits.
+- `components --redo` redoes the AI component analysis; the measured inventory is kept.
+
+### Component analysis
+
+When a role first sees a screen, the analyst measures every component in the page and its frames, in all IE document modes (5, 7 and later) and in Edge. No AI is used for this step and nothing is clicked:
+
+| Component | What is captured |
+|---|---|
+| Text fields, text areas, password, file | Label, name/id, type, required (attribute, `aria-required`, CSS class, or `*` next to the label), `maxlength`/`minlength`, `size`, `pattern`, `min`/`max`, placeholder, tooltip, read-only, disabled, default value (masked), upper-case or right alignment, access key, tab order |
+| Lists (`select`, list box, multi-select) | All options (value and text, up to 200), selected option, prompt option (for example `-- Select --`), option groups, cascading behaviour |
+| Radio groups, checkboxes | Group label, options and default, checked state |
+| Buttons, links, clickable cells/images | Text, type, target, events, and what they do: submit form *x* (method, action) with its validations, confirmation text, pop-up or modal dialog URL, navigation, print, back, reset, background server calls |
+| Data grids | Columns, numeric and sortable columns, row count, row selectors, editable columns, row actions (and what each does), totals row, sample row (masked), row-click behaviour |
+| Menus, paging, lists, frames | Items, link targets, frame sources |
+| Forms, hidden fields | Name, method, action, encoding, `onsubmit` validations; hidden field names (never values) |
+| Page scripts | Functions called by each event, resolved transitively: required/length/numeric/format/range checks and the exact `alert`/`confirm` messages; handlers attached in script |
+
+Each component is compared across roles: enabled, disabled, read-only, hidden or absent per role, plus menu items and grid row actions a role lacks. The Component Analyst then adds, per component, its functional role, purpose, behaviour, validations, dependencies, business data and the target design-system component, and lists the screen's features (user goals, components, roles, preconditions, business rules). This costs one model call per screen.
 
 ## Outputs (`output_dir`)
 
@@ -99,9 +122,12 @@ Useful options:
 | `screens.json`, `transitions.csv` | Screen inventory (fields, actions, purpose) and the navigation graph. |
 | `role-matrix.csv`, `blocked-actions.csv` | Which role reaches which screen, and the actions the safety guard blocked. |
 | `screenshots/<role>/` | One screenshot per distinct screen. |
+| `components/component-report.html` | Feature catalogue, role differences, and per screen every component with properties, behaviour, validations and per-role availability. |
+| `components/component-inventory.csv`, `.json` | One row per component (all measured properties, events, behaviour, validations, AI interpretation, one column per role). |
+| `components/features.csv`, `validation-rules.csv`, `role-differences.csv` | Feature catalogue; validation rules with their source (attribute, script, AI); components that differ between roles. |
 | `design/design-report.html` | Design system, components, design tokens, accessibility and usability issues, legacy technology, target mapping. |
 | `design/*.csv`, `design/design-tokens.json` | Machine-readable design outputs. |
-| `facts.json`, `design/facts.json` | Evidence facts, which can be combined with the other packages' outputs. |
+| `facts.json`, `design/facts.json`, `components/facts.json` | Evidence facts, which can be combined with the other packages' outputs. |
 | `crawler-sessions.txt` | Session IDs used by the analyst, so its traffic can be excluded from server log analysis. |
 | `state.json`, `llm-calls.jsonl`, `run.log` | Resumable state, model call log and run log. |
 

@@ -121,14 +121,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("path", type=Path, nargs="?", default=Path("ui-agent.json"))
     for name, text in (("check", "preflight: model access, browser start and login for every role"),
                        ("run", "explore all roles, check access, compare roles and write the report"),
+                       ("components", "component and feature analysis of the explored screens: properties, behaviour, validations, roles"),
                        ("design", "UI design analysis of the explored screens: design system, components, accessibility, usability"),
                        ("report", "rebuild the report from state.json")):
         s = sub.add_parser(name, help=text)
         s.add_argument("--config", required=True, type=Path)
-        if name in ("run", "design"):
+        if name in ("run", "design", "components"):
             s.add_argument("--target", help="target design system for the modernisation mapping (default: Fluent UI React v9)")
         if name == "design":
             s.add_argument("--redo", action="store_true", help="re-measure the screens and redo the audits and synthesis")
+        if name == "components":
+            s.add_argument("--redo", action="store_true", help="redo the AI component analysis (the measurements are kept)")
         if name in ("check", "run"):
             s.add_argument("--runtime", choices=["direct", "copilot"], help="override ai.runtime")
         if name == "run":
@@ -149,6 +152,19 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_check(cfg)
     from uiagent.orchestrator import Orchestrator
 
+    if args.command == "components":
+        from uiagent.components import ComponentAnalysis
+
+        orch = Orchestrator(cfg, resume=True)
+        if not orch.state.screens:
+            print("no explored screens in state.json - run `ui-analyst run` first")
+            return 1
+        if args.redo:
+            orch.state.component_analysis = {}
+        summary = ComponentAnalysis(orch).run()
+        orch.write_report()
+        print(json.dumps(summary, indent=2))
+        return 0
     if args.command == "design":
         from uiagent.design import DesignAnalysis
 

@@ -196,6 +196,22 @@ class Browser(ABC):
                         parts.append(sub)
         return {"frames": parts}
 
+    def extract_components(self, max_items: int = 500) -> dict:
+        """Component extract of the top document and up to two frame levels; each part carries its frame path."""
+        from uiagent.browser.components_js import COMPONENTS_JS
+
+        parts = []
+        for path in [[]] + [[i] for i in range(min(self.frame_count([]), 8))]:
+            got = self.eval_frame(path, COMPONENTS_JS, {"max": max_items})
+            if got:
+                parts.append({"path": path, **got})
+            if path:
+                for j in range(min(self.frame_count(path), 6)):
+                    sub = self.eval_frame(path + [j], COMPONENTS_JS, {"max": max_items})
+                    if sub:
+                        parts.append({"path": path + [j], **sub})
+        return {"frames": parts}
+
     def observe(self) -> dict:
         """Merge the top document and up to two levels of frames into one observation."""
         top = self.observe_frame([]) or {"title": "", "url": self.current_url(), "headings": [], "messages": [], "elements": [],
