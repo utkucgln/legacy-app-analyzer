@@ -25,7 +25,7 @@ Before installing, read [PREREQUISITES.md](PREREQUISITES.md).
 
 3. **Evidence verification.** Every rule and finding must quote the code verbatim. The quote is checked against the cited file, and the line number is computed locally. Unverifiable records are rejected and the agent corrects them.
 4. **Resilience.** The analysis is resilient to failures:
-   - transient model and network errors are retried with back-off;
+   - HTTP 429 (provisioned/PTU deployment at 100% utilisation, or a TPM limit) is waited out as the response instructs, up to `analysis.rate_limit_max_wait_s` (900 s) per error streak; other transient model and network errors are retried with back-off; an APIM token quota used up (HTTP 403) stops the run cleanly, and running the same command again resumes;
    - a stall watchdog aborts a silent session and retries it with a fresh one;
    - a failed component does not stop the run;
    - state is saved after every phase, so the next `run` resumes where it stopped.
@@ -61,6 +61,7 @@ Copy [examples/code-analysis.sample.json](examples/code-analysis.sample.json) an
 | `analysis.max_classes_per_component` / `max_components` | 25 / 60. Component sizing and cap. |
 | `analysis.max_model_calls` | 2500. Hard budget for one run. |
 | `analysis.idle_timeout_s` / `turn_timeout_s` / `session_attempts` | 300 / 2400 / 2. Stall watchdog, per-session limit, retries. |
+| `analysis.rate_limit_max_wait_s` / `max_error_retries` | 900 / 5. How long one streak of HTTP 429 answers (PTU at 100%, TPM limit) is waited out, following `retry-after-ms` / `retry-after`; retries for other transient errors. Both reset after every successful model response. |
 | `analysis.cli_path` | Path to a staged `copilot-runtime.exe` (offline VMs). |
 
 ## Run
@@ -101,7 +102,9 @@ To re-run the analysis on the original source after decompiled-code analysis, us
 | `Function tools with reasoning_effort are not supported ... /chat/completions` | The deployment is a reasoning model: use `analysis.wire_api` = `responses`. |
 | Certificate error at the Copilot runtime | The runtime is Node.js-based and does not use the Windows certificate store. Export the gateway's root CA as PEM and set `NODE_EXTRA_CA_CERTS`. |
 | `check` fails at the Copilot runtime | Run `python -m copilot download-runtime`, or set `analysis.cli_path`. Check the firewall, proxy, DNS (private endpoint) and TLS inspection for the runtime's HTTPS call to Azure OpenAI. |
-| Rate-limit warnings (HTTP 429) in `run.log` | Retried automatically. Raise the deployment's TPM quota, or analyse in batches with `--only`. |
+| Rate-limit warnings (HTTP 429) in `run.log` | Waited out and retried automatically (one warning at most every 5 minutes; totals in `summary.json` as `rate_limited_responses` / `rate_limit_wait_s`). If waits are long, add PTU/TPM capacity, run outside peak hours, or analyse in batches with `--only`. |
+| `still rate-limited in … after …s` | One error streak exceeded `analysis.rate_limit_max_wait_s`; the component is marked INCOMPLETE. Run the same command again (it resumes) or raise the setting. |
+| `the gateway's token quota is used up` | APIM token quota (HTTP 403) spent: the run stops cleanly. Run the same command again after the quota resets or is raised. |
 | `attempt 1/2 failed: no session activity` | The watchdog recovered a stalled session. No action is needed unless both attempts fail; then re-run with `--only <package>`. |
 | A component is reported `INCOMPLETE` | Re-run with `--only <component>`; the other results are kept. |
 | `modernization-plan.json` is null | Re-run `run`; only the missing planning phase is executed. |

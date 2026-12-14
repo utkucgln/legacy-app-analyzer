@@ -630,6 +630,8 @@ class ComponentAnalysis:
             shot = self.o.out / s.screenshot
             try:
                 result = analyst.analyse(screen, text, list(cids), roles, shot)
+            except BudgetExceeded:
+                raise
             except RuntimeError as exc:
                 log.warning("component analysis failed for %s: %s", s.url_pattern, exc)
                 continue

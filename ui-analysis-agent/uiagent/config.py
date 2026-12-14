@@ -60,6 +60,7 @@ DEFAULTS: dict[str, Any] = {
     "ai": {"endpoint": "", "model": "", "endpoint_env": "AZURE_OPENAI_ENDPOINT", "model_env": "AZURE_OPENAI_DEPLOYMENT",
            "api_key_env": "AZURE_OPENAI_API_KEY", "api_style": "v1", "api_version": "2025-04-01-preview", "auth_header": "api-key",
            "headers": {}, "vision": True, "send_table_samples": True,
+           "retry": {"max_wait_s": 900},
            "runtime": "direct",
            "copilot": {"cli_path": None, "wire_api": "responses", "reasoning_effort": None, "max_turns": 12,
                        "turn_timeout_s": 1800, "runtime_telemetry": False}},

@@ -72,6 +72,7 @@ Single executable folder (no Python on the target, for example the application s
 | `ai.api_version` | `2025-04-01-preview` | Used by `deployments` only. |
 | `ai.auth_header` | `api-key` | Header that carries the key: `api-key`, `Ocp-Apim-Subscription-Key` (APIM default), or `Authorization` (sent as `Bearer <key>`). |
 | `ai.headers` | `{}` | Extra non-secret headers for the gateway. |
+| `ai.retry.max_wait_s` | 900 | How long one model call may keep waiting on HTTP 429 (provisioned/PTU deployment at 100%, or a TPM limit) before it is given up. Waits follow `retry-after-ms` / `retry-after`. |
 | `ai.api_key_env` | `AZURE_OPENAI_API_KEY` | Environment variable that holds the API key or the APIM subscription key. The key is never read from the config. |
 | `ai.copilot.wire_api` | `responses` | API used by the `copilot` runtime. Keep `responses` with reasoning models: they accept function tools only there. |
 | `ai.copilot.cli_path` | auto | Path to a staged `copilot-runtime.exe`; found automatically next to the executable build. |
@@ -144,5 +145,7 @@ Each component is compared across roles: enabled, disabled, read-only, hidden or
 | Copilot runtime: certificate error | It is Node.js-based and does not read the Windows certificate store. Export the gateway's root CA as PEM and set `NODE_EXTRA_CA_CERTS`. |
 | Long pauses between roles with `engine = "edge"` | Edge can take 20–100 s to exit on busy or heavily scanned VMs (measured in the lab). This happens once per role switch, not per screen. |
 | Unattended run stops with a configuration error about the endpoint | There is no console to prompt in; set `ai.endpoint` / `ai.model` or the `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_DEPLOYMENT` variables. |
-| HTTP 429 | The deployment's TPM quota is exhausted. Calls are retried automatically; raise the quota or lower `limits.max_llm_calls`. |
+| HTTP 429 | The deployment is at its limit (PTU at 100% utilisation, or a TPM quota). Calls wait as long as the response asks and retry; the run only slows down. `rate_limited_responses` / `rate_limit_wait_s` in `summary.json` show how much. |
+| `still rate-limited (HTTP 429) after waiting …` | The deployment stayed saturated longer than `ai.retry.max_wait_s` (default 900 s) for one call. That call is given up (a screen analysis is retried later in the run and on `--resume`); add capacity, run outside peak hours or raise `ai.retry.max_wait_s`. |
+| `STOPPED EARLY: the gateway's token quota is used up` | APIM `llm-token-limit` quota (HTTP 403) for the period is spent. The reports are written with what was collected; run `run --resume` after the quota resets or is raised. |
 | Search screens are never reached | Add valid identifiers to `app.sample_values`. |

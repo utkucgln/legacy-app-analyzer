@@ -88,7 +88,7 @@ Settings (the script `ie11-setup.ps1` applies all of them; `-WhatIf` lists them 
 | `ai.auth_header` | The API's subscription key header: often `api-key` for Azure OpenAI APIs, otherwise the APIM default `Ocp-Apim-Subscription-Key`. |
 | Key | The **APIM subscription key**, in `AZURE_OPENAI_API_KEY`. No Windows or Azure CLI token is ever sent to the gateway. |
 | Operations | `POST /deployments/{id}/chat/completions` (direct runtime, with JSON-schema output and image input). `POST /responses` as well for `ai.runtime = "copilot"`. |
-| Policies | Request-size limits must admit screenshots: about 0.2–1 MB of base64 per screen analysis call. Token-limit policies return 429, which is retried. |
+| Policies | Request-size limits must admit screenshots: about 0.2–1 MB of base64 per screen analysis call. Token-limit policies return 429, which is waited out; a token-quota policy returns 403 when spent, which stops the run cleanly (resumable). |
 
 ## 2. Application VM (the legacy application)
 
@@ -121,7 +121,7 @@ No Azure provisioning, Azure CLI or Entra ID sign-in is needed. You provide thre
 | Deployment capabilities | A chat model that supports **structured outputs (JSON schema)** and **image input**, which the screen analysis and design audit use. For `ai.runtime = "copilot"` it must also support the **Responses API** on `/openai/v1/`. |
 | Key authentication | The resource must allow API-key (local) authentication. If `disableLocalAuth` is set on the resource, key calls return HTTP 401/403. |
 | API key handling | Set the key in the session that runs the analyst, for example `$env:AZURE_OPENAI_API_KEY = (New-Object Net.NetworkCredential('', (Read-Host -AsSecureString 'API key'))).Password`. A persistent user variable (`setx`) is stored unencrypted in the user's registry profile; use it only if your policy allows. Rotate the key at the end of the engagement. |
-| Quota | About 45K tokens per screen with the Copilot runtime, less with `direct`. Plan the tokens-per-minute (TPM) quota accordingly; the agents retry HTTP 429 responses with back-off. |
+| Quota | About 45K tokens per screen with the Copilot runtime, less with `direct`. Plan the tokens-per-minute (TPM) quota or PTU capacity accordingly. HTTP 429 (including provisioned/PTU deployments at 100% utilisation) is waited out as the response instructs (`retry-after-ms` / `retry-after`), up to `ai.retry.max_wait_s` per call. |
 | Data handling | Page text, form structure and screenshots of the UAT application are sent to your Azure OpenAI deployment. Fields that look like card numbers or secrets are masked in prompts (`safety.mask_patterns_in_prompts`). The deployment's region and data zone determine data residency. |
 | GitHub | No GitHub sign-in is used. The Copilot runtime sends inference to your deployment (bring your own key, BYOK), and runtime telemetry is disabled by default. Review the GitHub Copilot SDK terms with your account team before you use it in production. |
 

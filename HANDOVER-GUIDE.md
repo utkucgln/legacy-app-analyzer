@@ -112,7 +112,7 @@ The two AI tools call your Azure OpenAI deployment through API Management. Send 
 | 5 | Which **deployment name(s)** are routed? We need a model with **image input and JSON-schema (structured) output** for the UI Analyst, and **function/tool calling** for the Code Analyst. A reasoning-capable GPT model covers both. | `gpt-4.1`, `gpt-5-mini` | `ai.model` |
 | 6 | Does the API expose **`POST /openai/deployments/{id}/chat/completions`** *and* **`POST /openai/responses`**? The Code Analyst needs `/responses` with reasoning models. | yes / add it | `analysis.wire_api` |
 | 7 | Which **api-version** is accepted? | `2025-04-01-preview` | `ai.api_version` |
-| 8 | What **token-per-minute and request-size limits** apply? The UI Analyst sends screenshots (up to ~1 MB per call); the Code Analyst sends large prompts (up to ~100K tokens). | 100K TPM, 10 MB | sizing, `--only` batches |
+| 8 | Is the deployment **provisioned (PTU)** or standard (pay-as-you-go)? What **token-per-minute, token-quota and request-size limits** apply in APIM? The UI Analyst sends screenshots (up to ~1 MB per call); the Code Analyst sends large prompts (up to ~100K tokens). | PTU, 100 units; no APIM token limit; 10 MB | sizing, 2.6, `--only` batches |
 | 9 | Is **request/response body logging** enabled (Application Insights, Log Analytics, event hub)? If yes, source code and screen content would be copied into those logs. | no / disable for this API | data owner decision |
 | 10 | Is the gateway certificate issued by an **internal CA**, or is there **TLS inspection** or an **outbound proxy** on the path from our server? | internal CA, no proxy | Phase 2.4 |
 | 11 | Is the gateway reachable from our server (firewall / private DNS)? | yes | Phase 2.5 test |
@@ -332,9 +332,28 @@ The real verification is each AI tool's `check` command (Phases 4 and 5): it pri
 | `HTTP 404 Resource not found` | Wrong `ai.endpoint` path or `ai.api_style`, or the operation (for example `/responses`) is not in the APIM API. |
 | `HTTP 404 DeploymentNotFound` | Key and route are fine; `ai.model` is not a deployment behind the gateway. |
 | `Function tools with reasoning_effort are not supported … /chat/completions` | Reasoning model: keep `wire_api = "responses"`; the APIM API must expose `POST /responses`. |
-| `HTTP 429` | Rate limit; retried automatically. Raise the limit or analyse in smaller batches. |
+| `HTTP 429` | Rate limit (PTU at 100% utilisation, or a tokens-per-minute limit). Waited out and retried automatically; see 2.6. |
+| `HTTP 403 … quota` | The APIM token quota of the period is used up; see 2.6. |
 | Certificate / `self signed` / `unable to verify` | See 2.4. |
 | Timeout | Firewall, DNS or proxy (2.4). |
+
+### 2.6 Provisioned throughput (PTU) and rate limits (HTTP 429)
+
+A provisioned deployment answers **HTTP 429** immediately when its utilisation reaches 100%, with `retry-after-ms` / `retry-after` headers saying when to try again. This is a traffic signal, not a failure. Both AI tools handle it the same way:
+
+| Situation | What the tools do | You see |
+|---|---|---|
+| 429 from the PTU deployment or from an APIM tokens-per-minute limit | Wait exactly as long as the response asks (`retry-after-ms`, else `retry-after`, else exponential back-off), with a little jitter, then retry the same call. All calls of the process pause together, so a saturated deployment is not hammered. Nothing is lost; the run only slows down. | One warning at most every 5 minutes with the running totals; at the end `rate_limited_responses` and `rate_limit_wait_s` in `summary.json` and the report |
+| The deployment stays saturated for a long time | Each call keeps waiting up to `ai.retry.max_wait_s` (UI Analyst) or `analysis.rate_limit_max_wait_s` (Code Analyst), default **900 s**; only then is that one call given up (screen or component marked, the run continues and can be completed with `--resume` / by running again). | `still rate-limited (HTTP 429) after waiting …` |
+| **403** with a *quota* message (APIM `llm-token-limit` `token-quota` used up) | Stops at once instead of failing every remaining call; writes the reports with what was collected; the state is kept. | `STOPPED EARLY: the gateway's token quota is used up …` — run the same command again (`ui-analyst run --resume`, or `code-analyst run`) after the quota period resets or the quota is raised |
+
+The Code Analyst's agent runtime also retries 429 briefly on its own; the tool's handling above takes over when the runtime gives up.
+
+Recommendations for PTU:
+- Run **one AI tool at a time** against the same PTU deployment, and avoid running during the busiest business hours if the PTU is shared with production workloads.
+- Watch the **Provisioned-managed utilization V2** metric of the deployment in Azure Monitor during the pilots (4.3, 5.4). `rate_limit_wait_s` in the summaries shows how much time was spent waiting.
+- If waits are long: add PTUs, raise the wait budget (for example `"retry": {"max_wait_s": 1800}` in the UI Analyst's `ai` block, `"rate_limit_max_wait_s": 1800` in the Code Analyst's `analysis` block), or ask the Azure team about **spillover** to a standard deployment.
+- Do not add an APIM `retry` policy for 429 on this API in addition: the tools already retry, and both layers together multiply the attempts.
 
 **Checkpoint 2:** the APIM settings are filled in both AI configuration files, and the key is set in the current window.
 
@@ -455,7 +474,7 @@ The pilot shows you, before the full run: the time and the tokens per class (`su
 | Plan for | Guidance |
 |---|---|
 | Tokens | Roughly **80K input tokens per class** (measured: 77 classes ≈ 6.1M input / 0.23M output tokens). |
-| Time | Roughly 1–1.5 minutes per class at 100K TPM; more if the gateway throttles. |
+| Time | Roughly 1–1.5 minutes per class at 100K TPM; more if the gateway throttles (HTTP 429 is waited out, see 2.6). |
 | Interruptions | Runs are **resumable**: run the same command again and it continues where it stopped. `--fresh` discards earlier results. |
 | Large codebases | Analyse in batches with `--only pkg1,pkg2`; results accumulate in the same `output_dir`. |
 | Incomplete components | A component marked `INCOMPLETE` in the report: re-run with `--only <component>`. |
@@ -705,6 +724,8 @@ To share results outside the analysis machine, copy the HTML reports and JSON/CS
 | Very slow decompilation | Decompiler | Antivirus exclusion for `work\`; keep `jdk.heap` at 1g on small machines |
 | File-not-found deep in `decompiled\` | Decompiler | Enable long paths, or use a shorter installation path |
 | 401 / 404 / `DeploymentNotFound` / TLS / 429 | AI tools | See the table in 2.5 |
+| `still rate-limited (HTTP 429) after waiting …` | AI tools | The PTU deployment stayed saturated longer than the wait budget: add capacity, run outside peak hours, or raise `ai.retry.max_wait_s` / `analysis.rate_limit_max_wait_s` (2.6); then resume |
+| `STOPPED EARLY: the gateway's token quota is used up` | AI tools | APIM token quota for the period is spent: wait for the reset or ask for a higher quota, then run the same command again (UI Analyst with `--resume`) |
 | `the model replied but did not call the test tool` | AI tools | The deployment does not support function calling; use another deployment |
 | `attempt 1/2 failed: no session activity` | Code Analyst | The watchdog recovered a stalled session; no action unless both attempts fail, then re-run with `--only <package>` |
 | Component `INCOMPLETE` / plan missing | Code Analyst | Run the same command again (resumes) or `--only <component>` |

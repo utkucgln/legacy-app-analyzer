@@ -191,7 +191,10 @@ def main(argv: list[str] | None = None) -> int:
             summary = report.write(orch.out, cfg, orch.state, orch.matrix(), None, orch.coverage())
         else:
             summary = orch.write_report()
-    print(json.dumps({k: summary.get(k) for k in ("screens_total", "screens_per_role", "blocked_actions", "errors", "llm_calls", "facts")}, indent=2))
+    print(json.dumps({k: summary.get(k) for k in ("screens_total", "screens_per_role", "blocked_actions", "errors", "llm_calls",
+                                                  "rate_limited_responses", "rate_limit_wait_s", "facts") if k in summary}, indent=2))
+    if summary.get("stopped"):
+        print(f"STOPPED EARLY: {summary['stopped']}")
     print(f"report: {Path(cfg['output_dir']) / 'report.html'}")
     return 0
 

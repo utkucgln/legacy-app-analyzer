@@ -37,7 +37,7 @@ class Orchestrator:
         self.out.mkdir(parents=True, exist_ok=True)
         self.state_path = self.out / "state.json"
         self.state = RunState.load(self.state_path) if resume and self.state_path.exists() else RunState(
-            started=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            started=datetime.now(timezone.utc).isoformat(timespec="seconds"), access_done=[])
         self.llm = LLM(cfg["ai"], max_calls=int(cfg["limits"]["max_llm_calls"]), calls_log=self.out / "llm-calls.jsonl")
         self.policy = Policy(cfg)
         self.planner, self.navigator, self.guard = Planner(self.llm, cfg), Navigator(self.llm, cfg), Guard(self.llm, cfg)
@@ -67,14 +67,25 @@ class Orchestrator:
                 for role in self.cfg["roles"]:
                     if not self.state.role_done.get(role):
                         self._with_browser(role, explore)
-            if phases.get("access_check", True) and not self.state.access:
+            if phases.get("access_check", True):
+                # state files from before access_done: their check counts as complete unless verdicts failed
+                legacy_done = self.state.access_done is None and bool(self.state.access) and not any(
+                    r.get("outcome") == "error" for v in self.state.access.values() for r in v.values())
                 for role in self.cfg["roles"]:
-                    self._with_browser(role, self.access_check)
+                    if not legacy_done and role not in (self.state.access_done or []):
+                        self._with_browser(role, self.access_check)
+            self._retry_missing_analyses()
             if phases.get("probe") and self.cfg["safety"]["mode"] != "read_only":
                 for role in self.cfg["roles"]:
                     self._with_browser(role, self.probe)
             if self.state.comparison is None:
-                self.state.comparison = self.comparator.compare(self.matrix(), self.screen_summaries())
+                try:
+                    self.state.comparison = self.comparator.compare(self.matrix(), self.screen_summaries())
+                except BudgetExceeded:
+                    raise
+                except RuntimeError as exc:
+                    log.warning("role comparison failed (retried on --resume): %s", exc)
+                    self.state.errors.append({"phase": "comparison", "error": str(exc)[:300]})
                 self._save()
             if phases.get("components", True):
                 self.components_summary = components.ComponentAnalysis(self).run()
@@ -98,6 +109,22 @@ class Orchestrator:
         return report.write(self.out, self.cfg, self.state, self.matrix(), narrative, self.coverage())
 
     # ================================================================ helpers
+    def _retry_missing_analyses(self) -> None:
+        """Screens whose analysis call failed (for example a deployment saturated longer than ai.retry.max_wait_s) are
+        analysed again from the stored page text and screenshot; no browser needed."""
+        for s in self.state.screens.values():
+            if s.analysis is None and s.pending_page:
+                shot = self.out / s.screenshot
+                try:
+                    s.analysis = self.analyst.analyse(s.first_role, s.pending_page, shot if shot.exists() else None)
+                    s.pending_page = ""
+                    log.info("analysed %s on retry", s.url_pattern)
+                except BudgetExceeded:
+                    raise
+                except RuntimeError as exc:
+                    log.warning("analysis of %s failed again: %s", s.url_pattern, exc)
+        self._save()
+
     def _save(self) -> None:
         self.state.save(self.state_path)
 
@@ -165,11 +192,17 @@ class Orchestrator:
             self.pages[sig] = page
             log.info("[%s] new screen %s: %s", role, sig, screen.url_pattern)
             design.capture(self, b, sig)
+            if not analyse:
+                screen.pending_page = page  # analysed later by the agent runtime; kept so a failed analysis can be retried
             if analyse:
                 try:
                     screen.analysis = self.analyst.analyse(role, page, shot if shot.exists() else None)
+                except BudgetExceeded:
+                    screen.pending_page = page
+                    raise
                 except RuntimeError as exc:
-                    log.warning("analysis failed for %s: %s", sig, exc)
+                    screen.pending_page = page
+                    log.warning("analysis failed for %s: %s (retried later in this run or on --resume)", sig, exc)
         components.capture(self, b, sig, role)
         entry = screen.roles.setdefault(role, {"visits": 0, "url": content_url, "screenshot": str(shot.relative_to(self.out)),
                                                "actions_visible": [], "menu_links": []})
@@ -280,11 +313,15 @@ class Orchestrator:
                                           sorted({(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if role in s.roles}),
                                           tried_ids, self.state.known_values,
                                           [(elements[i].get("text") or "")[:40] for i in blocked_ids][:40])
+            except BudgetExceeded:
+                raise
             except RuntimeError as exc:
                 errors += 1
                 self.state.errors.append({"role": role, "step": steps, "error": str(exc)[:300]})
                 if errors > 10:
-                    break
+                    log.warning("[%s] exploration interrupted after repeated model errors; it continues on --resume", role)
+                    self._save()
+                    return
                 continue
             record = {"step": steps, "role": role, "goal": goal["goal_id"], "screen": screen.sig, "action": d["action"],
                       "element": (elements.get(d["element_id"]) or {}).get("text", ""), "intent": d["intent"], "result": ""}
@@ -363,6 +400,9 @@ class Orchestrator:
         for pattern, url in sorted(targets.items()):
             if time.monotonic() > self.deadline:
                 break
+            done = self.state.access.get(pattern, {}).get(role)
+            if done and done.get("outcome") != "error":  # resumed run: keep verdicts already made
+                continue
             reached = any(role in s.roles for s in self.state.screens.values() if s.url_pattern == pattern)
             if reached:
                 self.state.access.setdefault(pattern, {})[role] = {"outcome": "allowed", "evidence": "reached by exploration", "via": "crawl"}
@@ -380,9 +420,14 @@ class Orchestrator:
                 if obs.get("has_password"):
                     spec = self.cfg["roles"][role]
                     self.login_agent.login(b, role, spec.get("username", ""), role_password(spec))
+            except BudgetExceeded:
+                raise
             except Exception as exc:  # noqa: BLE001
                 verdict = {"outcome": "error", "evidence": str(exc)[:200]}
             self.state.access.setdefault(pattern, {})[role] = {**verdict, "via": "direct"}
+        role_errors = any((v.get(role) or {}).get("outcome") == "error" for v in self.state.access.values())
+        if time.monotonic() <= self.deadline and not role_errors:  # verdicts that failed are re-checked on --resume
+            self.state.access_done = sorted(set(self.state.access_done or []) | {role})
         self._save()
 
     # ================================================================ phase 3: validation probing (opt-in)
@@ -465,4 +510,6 @@ class Orchestrator:
                 "declared_paths": len(declared), "declared_not_reached": missed,
                 "steps": dict(Counter(s["role"] for s in self.state.steps)),
                 "blocked_actions": len(self.state.blocked), "errors": len(self.state.errors),
-                "llm_calls": self.llm.calls, "prompt_tokens": self.llm.prompt_tokens, "completion_tokens": self.llm.completion_tokens}
+                "llm_calls": self.llm.calls, "prompt_tokens": self.llm.prompt_tokens, "completion_tokens": self.llm.completion_tokens,
+                "rate_limited_responses": self.llm.throttle.events, "rate_limit_wait_s": round(self.llm.throttle.waited_s),
+                "stopped": self.llm.exhausted}

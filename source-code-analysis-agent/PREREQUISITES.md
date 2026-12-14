@@ -60,7 +60,7 @@ If Azure OpenAI is published through APIM, the tool calls the gateway instead of
 | `ai.auth_header` | The API's subscription key header: often `api-key` for Azure OpenAI APIs, otherwise the APIM default `Ocp-Apim-Subscription-Key`. |
 | Key | The **APIM subscription key**, in `AZURE_OPENAI_API_KEY`. The tool never sends a Windows or Azure CLI token to the gateway. |
 | Operations | `POST /responses` (`wire_api` = `responses`, required for reasoning models with tools). Non-reasoning deployments can use `POST /deployments/{id}/chat/completions` with `wire_api` = `completions`. |
-| Policies | Token-limit / rate-limit policies on the API: the agents retry HTTP 429 with back-off; size the APIM limit like the TPM quota. A response-size or timeout policy below 10 minutes can cut long agent turns. |
+| Policies | Token-limit / rate-limit policies on the API: HTTP 429 is waited out as the response instructs; size the APIM limit like the TPM quota or PTU capacity. A token-quota policy returns 403 when spent, which stops the run cleanly (run again to resume). A response-size or timeout policy below 10 minutes can cut long agent turns. |
 
 ## 2. Application VM
 

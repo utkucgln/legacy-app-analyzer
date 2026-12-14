@@ -132,7 +132,10 @@ def _markdown(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
               f"| Declared paths not reached | {len(coverage['declared_not_reached'])} |",
               f"| Actions blocked by safety policy | {coverage['blocked_actions']} |",
               f"| Errors | {coverage['errors']} |",
-              f"| LLM calls / tokens | {coverage['llm_calls']} / {coverage['prompt_tokens'] + coverage['completion_tokens']} |", ""]
+              f"| LLM calls / tokens | {coverage['llm_calls']} / {coverage['prompt_tokens'] + coverage['completion_tokens']} |",
+              f"| Rate-limit answers (HTTP 429) / time waited | {coverage.get('rate_limited_responses', 0)} / {coverage.get('rate_limit_wait_s', 0)} s |", ""]
+    if coverage.get("stopped"):
+        lines += [f"> **Run stopped early:** {coverage['stopped']}", ""]
     comp = state.comparison or {}
     if comp:
         lines += ["## Roles and authorisation", "", comp.get("authorization_model", ""), ""]

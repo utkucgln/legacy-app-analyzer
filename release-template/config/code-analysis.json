@@ -27,6 +27,7 @@
     "turn_timeout_s": 2400,
     "session_attempts": 2,
     "max_error_retries": 5,
+    "rate_limit_max_wait_s": 900,
     "cli_path": null
   }
 }

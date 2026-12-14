@@ -96,6 +96,7 @@ class Screen:
     sample_url: str
     analysis: dict | None = None
     roles: dict[str, dict] = field(default_factory=dict)
+    pending_page: str = ""  # page text kept only while the analysis is missing (model call failed), for a later retry
 
 
 @dataclass
@@ -120,6 +121,7 @@ class RunState:
     design_system: dict | None = None
     components_raw: dict[str, dict] = field(default_factory=dict)
     component_analysis: dict[str, dict] = field(default_factory=dict)
+    access_done: list[str] | None = None  # None: state written before this field existed
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")

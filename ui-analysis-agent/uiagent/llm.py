@@ -1,4 +1,4 @@
-"""Azure OpenAI chat client: API-key auth, strict JSON-schema output, optional image input, bounded retries."""
+"""Azure OpenAI chat client: API-key auth, strict JSON-schema output, optional image input, rate-limit aware retries."""
 from __future__ import annotations
 
 import base64
@@ -13,11 +13,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from uiagent.ratelimit import Throttle, is_quota_exhausted, server_wait
+
 log = logging.getLogger("uiagent.llm")
 
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+class QuotaExhausted(BudgetExceeded):
+    """The gateway's token quota for the period is used up (APIM llm-token-limit answers 403): stop instead of retrying."""
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -51,10 +57,14 @@ class LLM:
         self._lock = threading.Lock()
         self._headers = {"Content-Type": "application/json", **request_headers(ai)}
         self._ssl = _ssl_context()
+        self.throttle = Throttle(float((ai.get("retry") or {}).get("max_wait_s", 900)))
+        self.exhausted = ""  # set once the gateway reports its token quota as used up
 
     def structured(self, agent: str, system: str, user: str, schema_name: str, schema: dict, *,
                    images: list[Path] | None = None, max_tokens: int = 4000) -> dict:
         with self._lock:
+            if self.exhausted:
+                raise QuotaExhausted(self.exhausted)
             if self.calls >= self.max_calls:
                 raise BudgetExceeded(f"LLM call budget of {self.max_calls} reached")
             self.calls += 1
@@ -70,7 +80,10 @@ class LLM:
             "max_completion_tokens": max_tokens,
         }).encode("utf-8")
         last_error = ""
-        for attempt in range(6):
+        failures = streak = 0  # failures: 5xx/network attempts; streak: consecutive 429 answers for this call
+        throttled_s = 0.0
+        while True:
+            self.throttle.wait_turn()  # a 429 seen by any call pauses all calls of this process
             started = time.monotonic()
             req = urllib.request.Request(self.url, data=body, method="POST", headers=self._headers)
             try:
@@ -80,31 +93,60 @@ class LLM:
                 self.prompt_tokens += usage.get("prompt_tokens") or 0
                 self.completion_tokens += usage.get("completion_tokens") or 0
                 self._record(agent, 200, time.monotonic() - started, usage)
+                if streak:
+                    log.debug("%s: accepted after %d rate-limit answers (%.0fs waited)", agent, streak, throttled_s)
                 choice = payload["choices"][0]
                 if choice.get("finish_reason") == "length":
                     raise RuntimeError("model output truncated")
                 return json.loads(choice["message"].get("content") or "{}")
             except urllib.error.HTTPError as exc:
-                retry_after = exc.headers.get("retry-after") if exc.headers else None
+                raw = ""
                 try:
-                    err = json.loads(exc.read().decode("utf-8"))
+                    raw = exc.read().decode("utf-8", "replace")
+                    err = json.loads(raw)
                     detail = err.get("error") if isinstance(err.get("error"), dict) else err  # Azure OpenAI or API Management shape
                     last_error = str(detail.get("code") or "") + (": " if detail.get("code") and detail.get("message") else "") + \
-                        str(detail.get("message") or "")[:200]
+                        str(detail.get("message") or "")[:300]
                 except (ValueError, AttributeError):
-                    last_error = ""
+                    last_error = raw[:300]
                 self._record(agent, exc.code, time.monotonic() - started, {}, last_error)
-                if exc.code in (429, 500, 502, 503, 504) and attempt < 5:
-                    time.sleep(min(60.0, float(retry_after) if retry_after and retry_after.replace(".", "").isdigit() else 3 * 2 ** attempt))
+                wait = server_wait(exc.headers, last_error)
+                if is_quota_exhausted(exc.code, last_error):
+                    self.exhausted = (f"the gateway's token quota is used up (HTTP 403: {last_error[:200]}). Results so far are kept; "
+                                      "run again with --resume after the quota period resets or the quota is raised")
+                    log.error("%s", self.exhausted)
+                    raise QuotaExhausted(self.exhausted) from None
+                if exc.code == 429:
+                    streak += 1
+                    delay = self.throttle.note_429(wait, streak)
+                    if throttled_s + delay > self.throttle.max_wait_s:
+                        raise RuntimeError(f"model call failed: still rate-limited (HTTP 429) after waiting {throttled_s:.0f}s "
+                                           f"({streak} attempts); the deployment is saturated. Raise ai.retry.max_wait_s, add PTU "
+                                           f"capacity, or run outside peak hours. {last_error}") from None
+                    throttled_s += delay
+                    self._log_throttle(agent, wait, delay, streak, throttled_s)
+                    continue
+                if exc.code in (500, 502, 503, 504) and failures < 5:
+                    failures += 1
+                    time.sleep(min(60.0, wait if wait is not None else 3 * 2 ** failures))
                     continue
                 raise RuntimeError(f"model call failed: HTTP {exc.code} {last_error}") from None
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
                 last_error = type(exc).__name__
                 self._record(agent, "network", time.monotonic() - started, {}, last_error)
-                if attempt < 5:
-                    time.sleep(2 * 2 ** attempt)
+                if failures < 5:
+                    failures += 1
+                    time.sleep(2 * 2 ** failures)
                     continue
-        raise RuntimeError(f"model call failed after retries: {last_error}")
+                raise RuntimeError(f"model call failed after retries: {last_error}") from None
+
+    def _log_throttle(self, agent: str, wait: float | None, delay: float, streak: int, waited: float) -> None:
+        """Under sustained PTU load every call is throttled: one warning every 5 minutes with totals, details at debug level."""
+        log.debug("%s: rate-limited (HTTP 429%s); waiting %.1fs (attempt %d, %.0fs so far)", agent,
+                  f", server asked {wait:.1f}s" if wait is not None else "", delay, streak, waited)
+        if self.throttle.should_warn():
+            log.warning("model deployment is rate-limiting (HTTP 429): waiting as instructed and retrying (%s). The run continues; "
+                        "it only slows down.", self.throttle.summary())
 
     def _record(self, agent: str, status: Any, seconds: float, usage: dict, error: str = "") -> None:
         if not self.calls_log:

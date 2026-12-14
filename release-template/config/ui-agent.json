@@ -45,6 +45,7 @@
     "model_env": "AZURE_OPENAI_DEPLOYMENT",
     "api_key_env": "AZURE_OPENAI_API_KEY",
     "runtime": "direct",
+    "retry": { "max_wait_s": 900 },
     "copilot": { "cli_path": null, "wire_api": "responses", "reasoning_effort": null }
   },
   "output_dir": "..\\work\\ui-analysis-out"

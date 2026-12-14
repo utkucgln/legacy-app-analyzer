@@ -150,6 +150,8 @@ class DesignAnalysis:
             try:
                 self.o.state.design_audits[s.sig] = auditor.audit(screen, self._digest(self.o.state.design_raw.get(s.sig, {})), shot)
                 log.info("design audit: %s", screen["name"])
+            except BudgetExceeded:
+                raise
             except RuntimeError as exc:
                 log.warning("design audit failed for %s: %s", s.url_pattern, exc)
             self.o._save()
@@ -232,6 +234,8 @@ class DesignAnalysis:
                                "complexity": a["modernization_complexity"]})
         try:
             return DesignSystemArchitect(self.o.llm, self.cfg).synthesise(compact, audits, hexes, families, names)
+        except BudgetExceeded:
+            raise
         except RuntimeError as exc:
             log.warning("design system synthesis failed: %s", exc)
             return None

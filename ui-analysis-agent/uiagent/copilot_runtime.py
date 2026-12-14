@@ -22,6 +22,8 @@ from typing import Any, Callable
 from uiagent.agents import INT, STR, arr, enum, obj
 from uiagent.agents.analyst import Analyst, analysis_schema
 from uiagent.config import copilot_provider, role_password
+from uiagent.llm import QuotaExhausted
+from uiagent.ratelimit import SdkErrorPolicy
 from uiagent.state import condense, screen_signature, url_pattern
 
 log = logging.getLogger("uiagent.copilot")
@@ -151,6 +153,7 @@ class CopilotExplorer:
         self.seen_labels: set[str] = set()
         self.clicked_labels: set[str] = set()
         self.agent_by_call: dict[str, str] = {}
+        self.errors = SdkErrorPolicy(self.o.llm.throttle)
         obs = b.observe()
         self.home_url = obs["url"]
         new = screen_signature(obs, self.base) not in self.o.state.screens
@@ -169,8 +172,17 @@ class CopilotExplorer:
         self.bridge.serve(done)
         try:
             done.result()
+        except Exception as exc:  # the SDK raises when an error hook aborted the turn
+            if self.o.llm.exhausted:
+                raise QuotaExhausted(self.o.llm.exhausted) from exc
+            raise
         finally:
             self._analyse_leftovers()
+        if self.o.llm.exhausted:  # quota stop: the role stays unfinished so --resume explores it again
+            raise QuotaExhausted(self.o.llm.exhausted)
+        if self.stop_reason == "repeated model errors":
+            log.warning("[%s] exploration interrupted after repeated model errors; it continues on --resume", role)
+            return
         self.o.state.role_done[role] = True
         log.info("[%s] copilot exploration finished: %d steps, %d screens (%s)", role, self.steps,
                  sum(1 for s in self.o.state.screens.values() if role in s.roles), self.stop_reason or "complete")
@@ -190,7 +202,7 @@ class CopilotExplorer:
             kw: dict[str, Any] = dict(
                 model=self.cfg["ai"]["model"], provider=_provider(self.cfg), tools=self._tools(),
                 available_tools=ToolSet().add_custom("*").add_builtin(["task", "read_agent"]),
-                custom_agents=self._agents(), hooks={"on_pre_tool_use": self._pre_tool},
+                custom_agents=self._agents(), hooks={"on_pre_tool_use": self._pre_tool, "on_error_occurred": self._on_error},
                 on_permission_request=PermissionHandler.approve_all, on_event=self._on_event,
                 allow_multiple_tool_calls=False, system_message={"mode": "append", "content": self._supervisor_rules()})
             if cc.get("reasoning_effort"):
@@ -201,6 +213,7 @@ class CopilotExplorer:
                       f"Declared application paths from code analysis: {json.dumps(self.o.declared[:150])}\n"
                       f"Screens already documented for other roles: {json.dumps(others)[:3000]}\n"
                       f"Budget: {limits['max_steps_per_role']} browser actions. Start with the planner.")
+            failed_turns = 0
             for turn in range(int(cc.get("max_turns", 12))):
                 try:
                     ev = await session.send_and_wait(prompt, timeout=float(cc.get("turn_timeout_s", 1800)))
@@ -209,6 +222,15 @@ class CopilotExplorer:
                     abort = getattr(session, "abort", None)
                     if abort:
                         await abort()
+                    ev = None
+                except Exception as exc:  # noqa: BLE001 - an error hook aborted the turn (quota, saturation, fatal error)
+                    if self.o.llm.exhausted:
+                        break
+                    failed_turns += 1
+                    log.warning("[%s] supervisor turn %d failed: %s", self.role, turn + 1, str(exc)[:200])
+                    if failed_turns >= 3:
+                        self.stop_reason = "repeated model errors"
+                        break
                     ev = None
                 reply = (ev.data.content or "") if ev else ""
                 self._event({"t": "supervisor.reply", "turn": turn + 1, "text": reply[:2000]})
@@ -368,6 +390,7 @@ class CopilotExplorer:
         if screen is None:
             raise ToolError("unknown screen_id")
         screen.analysis = args["analysis"]
+        screen.pending_page = ""
         self.o._save()
         left = sum(1 for s in list(self.o.state.screens.values()) if s.analysis is None and s.sig in self.o.pages)
         return f"recorded '{screen.analysis.get('screen_name')}'; {left} screens still pending"
@@ -466,7 +489,29 @@ class CopilotExplorer:
             self.stop_reason = "time budget exhausted"
         elif self.o.llm.calls >= self.o.llm.max_calls:
             self.stop_reason = "model call budget exhausted"
+        elif self.o.llm.exhausted:
+            self.stop_reason = "gateway token quota used up"
         return bool(self.stop_reason)
+
+    async def _on_error(self, inp: dict, _invocation) -> dict:
+        """Model errors inside the agent runtime: wait out rate limits (PTU 429), retry transient errors, stop on quota."""
+        err = inp.get("error")
+        text = err.get("message", "") if isinstance(err, dict) else str(err or "")
+        result, kind = await self.errors.decide(text)
+        self._event({"t": "error", "kind": kind, "agent": inp.get("errorContext", ""), "error": text[:300]})
+        if kind == "quota":
+            self.o.llm.exhausted = (f"the gateway's token quota is used up ({text[:200]}). Results so far are kept; run again with "
+                                    "--resume after the quota period resets or the quota is raised")
+            log.error("[%s] %s", self.role, self.o.llm.exhausted)
+        elif kind == "rate_limit":
+            if self.o.llm.throttle.should_warn():
+                log.warning("[%s] model deployment is rate-limiting (HTTP 429): waiting as instructed and retrying (%s)", self.role,
+                            self.o.llm.throttle.summary())
+        elif kind == "transient":
+            log.warning("[%s] transient model error, retrying (%s)", self.role, text[:160])
+        else:
+            log.error("[%s] model error, session stopped (%s): %s", self.role, kind, text[:300])
+        return result
 
     async def _pre_tool(self, inp: dict, _invocation) -> dict:
         name = inp.get("toolName", "")
@@ -523,6 +568,7 @@ class CopilotExplorer:
         kind = e.type.value if hasattr(e.type, "value") else str(e.type)
         d = e.data
         if kind == "assistant.usage":
+            self.errors.reset()  # a model response arrived: the error streak is over
             agent = self.agent_by_call.get(getattr(d, "parent_tool_call_id", None) or "", "supervisor")
             self.o.llm.calls += 1
             self.o.llm.prompt_tokens += getattr(d, "input_tokens", None) or 0
@@ -551,6 +597,7 @@ class CopilotExplorer:
                 try:
                     shot = self.o.out / s.screenshot
                     s.analysis = analyst.analyse(self.role, self.o.pages[s.sig], shot if shot.exists() else None)
+                    s.pending_page = ""
                 except Exception as exc:  # noqa: BLE001
                     log.warning("leftover analysis failed for %s: %s", s.sig, exc)
         self.o._save()

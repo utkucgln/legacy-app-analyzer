@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from code_analyst.common import RULE_KINDS, FactSink, Timer, api_key, copilot_provider, ensure_dir, mask, sanitize_source, write_json
+from code_analyst.ratelimit import SdkErrorPolicy, Throttle
 
 log = logging.getLogger("code_analyst")
 READ_TOOLS = ["view", "grep", "glob"]
@@ -47,8 +48,6 @@ STRATEGIES = ["retain", "rehost", "replatform", "refactor", "rearchitect", "rebu
 LAYERS = ["presentation", "controller", "service", "domain", "data_access", "integration", "batch", "security", "configuration", "utility", "other"]
 CATEGORIES = ["security", "reliability", "performance", "maintainability", "data_integrity", "compliance", "obsolete_technology", "decompilation"]
 SEVERITIES = ["low", "medium", "high", "critical"]
-TRANSIENT = re.compile(r"dns error|ENOTFOUND|ECONNRESET|ETIMEDOUT|ECONNREFUSED|connection (reset|refused|closed)|timed? ?out|"
-                       r"\b(429|500|502|503|504)\b|rate limit|temporarily|overloaded|socket hang up", re.I)
 
 
 # ================================================================ JSON schema helpers
@@ -275,7 +274,7 @@ class CodeAnalysis:
         self.ai = cfg.get("ai", {})
         self.inputs = cfg.get("input", {})
         self.c = {"target_stack": DEFAULT_TARGET, "max_classes_per_component": 25, "max_components": 60, "turn_timeout_s": 2400,
-                  "idle_timeout_s": 300, "max_error_retries": 5, "session_attempts": 2,
+                  "idle_timeout_s": 300, "max_error_retries": 5, "session_attempts": 2, "rate_limit_max_wait_s": 900,
                   "alt_similarity_threshold": 0.8, "max_model_calls": 2500, "reasoning_effort": None, "wire_api": "responses",
                   "cli_path": None, "runtime_telemetry": False, **cfg.get("analysis", {})}
         self.from_source = bool(self.inputs.get("source_dirs"))
@@ -289,9 +288,19 @@ class CodeAnalysis:
         self.verifier: Verifier | None = None
         self.phase = ""
         self._last_event = time.monotonic()
-        self._error_retries = 0
+        self.throttle = Throttle(float(self.c["rate_limit_max_wait_s"]))
+        self.errors = SdkErrorPolicy(self.throttle, int(self.c["max_error_retries"]), touch=self._touch)
+        u = self.state["usage"]
+        self._rate_base = (int(u.get("rate_limited_responses", 0)), float(u.get("rate_limit_wait_s", 0)))  # earlier runs (resume)
+        self.quota_stop = ""
+
+    def _touch(self) -> None:
+        self._last_event = time.monotonic()
 
     def save(self) -> None:
+        u = self.state["usage"]
+        u["rate_limited_responses"] = self._rate_base[0] + self.throttle.events
+        u["rate_limit_wait_s"] = round(self._rate_base[1] + self.throttle.waited_s)
         write_json(self.state_path, self.state)
 
     # ---------------------------------------------------------------- endpoint & client
@@ -396,21 +405,33 @@ class CodeAnalysis:
         return {"permissionDecision": "allow"}
 
     async def _on_error(self, inp: dict, _invocation) -> dict:
-        """Retry transient model/network errors with backoff; the runtime otherwise stalls after a failed model request."""
+        """Model errors inside the agent runtime: wait out rate limits (PTU 429) as long as the server asks, retry transient
+        errors a few times, stop the run when the gateway's token quota is used up. Without a retry answer the runtime stalls."""
         err = inp.get("error")
         text = err.get("message", "") if isinstance(err, dict) else str(err or "")
         self._last_event = time.monotonic()
-        self.state["events"].append({"ts": time.strftime("%H:%M:%S"), "phase": self.phase, "t": "error",
+        result, kind = await self.errors.decide(text)
+        self.state["events"].append({"ts": time.strftime("%H:%M:%S"), "phase": self.phase, "t": "error", "kind": kind,
                                      "agent": inp.get("errorContext", ""), "error": text[:300]})
-        if TRANSIENT.search(text) and self._error_retries < int(self.c["max_error_retries"]):
-            self._error_retries += 1
-            delay = min(60, 5 * 2 ** (self._error_retries - 1))
-            log.warning("code-ai: transient error in %s (%s); retry %d in %ds", self.phase, text[:120], self._error_retries, delay)
-            await asyncio.sleep(delay)
-            self._last_event = time.monotonic()
-            return {"errorHandling": "retry", "retryCount": 1}
-        log.error("code-ai: error in %s: %s", self.phase, text[:300])
-        return {"errorHandling": "abort"}
+        if kind == "quota":
+            self.quota_stop = (f"the gateway's token quota is used up ({text[:200]}). Results so far are kept; run the same command "
+                               "again after the quota period resets or the quota is raised (it resumes)")
+            log.error("code-ai: %s", self.quota_stop)
+        elif kind == "rate_limit":
+            if self.throttle.should_warn():
+                log.warning("code-ai: model deployment is rate-limiting (HTTP 429) in %s: waiting as instructed and retrying (%s). "
+                            "The run continues; it only slows down.", self.phase, self.throttle.summary())
+            else:
+                log.debug("code-ai: rate-limited in %s (%d in a row, %.0fs waited)", self.phase, self.errors.rate_streak,
+                          self.errors.rate_waited)
+        elif kind == "transient":
+            log.warning("code-ai: transient error in %s (%s); retry %d", self.phase, text[:120], self.errors.transient)
+        elif kind == "rate_limit_exhausted":
+            log.error("code-ai: still rate-limited in %s after %.0fs; giving up this attempt. Raise analysis.rate_limit_max_wait_s "
+                      "or the PTU capacity", self.phase, self.errors.rate_waited)
+        else:
+            log.error("code-ai: error in %s: %s", self.phase, text[:300])
+        return result
 
     def _on_event(self, e) -> None:
         self._last_event = time.monotonic()
@@ -418,6 +439,7 @@ class CodeAnalysis:
             kind = e.type.value if hasattr(e.type, "value") else str(e.type)
             d = e.data
             if kind == "assistant.usage":
+                self.errors.reset()  # a model response arrived: the error streak is over
                 u = self.state["usage"]
                 u["calls"] += 1
                 u["input_tokens"] += getattr(d, "input_tokens", None) or 0
@@ -616,7 +638,7 @@ class CodeAnalysis:
             kw["reasoning_effort"] = self.c["reasoning_effort"]
         session = await client.create_session(**kw)
         self._last_event = time.monotonic()
-        self._error_retries = 0
+        self.errors.reset()
         turn = asyncio.ensure_future(session.send_and_wait(prompt, timeout=float(self.c["turn_timeout_s"])))
         idle_limit = float(self.c["idle_timeout_s"])
         try:
@@ -643,6 +665,8 @@ class CodeAnalysis:
         """Run one agent session, retrying with a fresh session after a stall or failure; never raises."""
         attempts = int(self.c["session_attempts"])
         for attempt in range(1, attempts + 1):
+            if self.quota_stop:
+                return ""
             try:
                 return await self._session(client, agent, prompt, component)
             except Exception as exc:  # noqa: BLE001 - one failed phase must not abort the run
@@ -667,7 +691,7 @@ class CodeAnalysis:
         if only:
             comps = [c for c in comps if c["component"] in only or c["package"] in only]
         async with self._client() as client:
-            if "architecture" not in self.state["done"]:
+            if "architecture" not in self.state["done"] and not self.quota_stop:
                 self.phase = "architecture"
                 log.info("code-ai: architecture")
                 await self._attempt(client, "architect", "Map the architecture of this application.")
@@ -690,16 +714,18 @@ class CodeAnalysis:
                          "ok" if key in self.state["done"] else "INCOMPLETE", time.monotonic() - started,
                          len(self.state["rules"]), len(self.state["findings"]))
                 self.save()
+                if self.quota_stop:
+                    return
                 if self.state["usage"]["calls"] >= int(self.c["max_model_calls"]):
                     log.warning("code-ai: model call budget reached")
                     return
-            if "cross-cutting" not in self.state["done"] and not only:
+            if "cross-cutting" not in self.state["done"] and not only and not self.quota_stop:
                 self.phase = "cross-cutting"
                 log.info("code-ai: cross-cutting review")
                 if await self._attempt(client, "cross-cutting-reviewer", "Review cross-cutting concerns across the whole application."):
                     self.state["done"].append("cross-cutting")
                 self.save()
-            if "plan" not in self.state["done"] and not only:
+            if "plan" not in self.state["done"] and not only and not self.quota_stop:
                 self.phase = "plan"
                 log.info("code-ai: modernisation plan")
                 await self._attempt(client, "modernization-planner", "Produce the modernisation plan.")
@@ -729,8 +755,11 @@ class CodeAnalysis:
                  len(meta["flagged"]), meta["web_files"])
         if not prepare_only:
             asyncio.run(self._run_async(only or set()))
+            self.save()  # final rate-limit counters into state["usage"]
         summary = self.write(meta)
         summary["seconds"] = timer.seconds
+        if self.quota_stop:
+            summary["stopped"] = self.quota_stop
         write_json(self.out / "summary.json", summary)
         return summary
 
@@ -840,6 +869,7 @@ class CodeAnalysis:
                       *([f"Decompilation caveats: {c['decompilation_caveats']}", ""] if c.get("decompilation_caveats") else [])]
         u = st["usage"]
         lines += ["## Run", "", f"Model calls {u['calls']}, input tokens {u['input_tokens']}, output tokens {u['output_tokens']}. "
+                  f"Rate-limit answers (HTTP 429): {u.get('rate_limited_responses', 0)}, time waited {u.get('rate_limit_wait_s', 0)} s. "
                   f"Tool calls: {json.dumps(st.get('tool_counts', {}))}."]
         return "\n".join(lines)
 
