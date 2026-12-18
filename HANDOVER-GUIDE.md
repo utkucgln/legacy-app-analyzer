@@ -10,6 +10,9 @@ This guide takes you from receiving the toolkit to reviewing the analysis of you
 | [3. Legacy Decompiler](#phase-3-legacy-decompiler) | Extract evidence and reconstruct source from the deployed archive | Operator | 15 min – 2 h |
 | [4. Source Code Analysis Agents](#phase-4-source-code-analysis-agents) | AI analysis of the code: architecture, rules, findings, migration plan | Operator | 1 h – 2 days (depends on size and quota) |
 | [5. AI UI Analyst](#phase-5-ai-ui-analyst) | AI exploration of the user interface per role; UI design analysis | Operator + application owner | 1–8 h per run |
+| [5B. DB Analyst](#phase-5b-db-analyst) | Independent read-only MySQL analysis | Operator + DBA | Depends on catalog size and quota |
+| [5C. Application Log Analyst](#phase-5c-application-log-analyst) | Independent log discovery and runtime assessment | Operator + application owner | Depends on log volume |
+| [5D. Support Docs Analyst](#phase-5d-support-docs-analyst) | Requirements, evidence and traceability | Operator + business owner | Depends on document volume |
 | [6. Review results](#phase-6-review-the-results) | Read the reports, validate findings with the application experts | Architects, application owner | as needed |
 | [7. Close down](#phase-7-close-down) | Rotate the key, archive or delete outputs | Operator, security | 30 min |
 
@@ -22,13 +25,16 @@ Conventions:
 
 ## The toolkit in one page
 
-Three tools, run on one Windows x64 machine (the application server itself, or any VM that can reach the application and the Azure OpenAI endpoint). On a **Windows Server 2012 R2** application server, the Decompiler and the UI Analyst run there and the Code Analyst runs on a newer machine (see 0.1.1):
+Six tools run on Windows x64. On a **Windows Server 2012 R2** application server, use the Decompiler, UI, DB, Log and Support Docs Analysts there and run the Code Analyst on a newer machine (see 0.1.1):
 
 | Tool | Input | Output | Uses AI | Network |
 |---|---|---|---|---|
 | **Legacy Decompiler** (`legacy-decompiler.exe`) | A copy of the deployed WAR/EAR | Reconstructed Java source from three decompilers with fidelity scores; inventory, configuration (secrets masked), SQL, integrations, entry points, Struts actions, validation rules, ORM mapping, dead code | No | None (fully offline) |
 | **Source Code Analysis Agents** (`code-analyst.exe`) | Decompiler output, and/or the original source when available | Modernisation report: architecture, per-component assessment and strategy, verified business rules, security/reliability findings with CWE ids, target architecture and migration waves | Yes | Azure OpenAI / APIM endpoint only |
 | **AI UI Analyst** (`ui-analyst.exe`) | The UAT URL and one test account per role | Screen inventory with screenshots, navigation graph, role-access matrix, blocked (data-changing) actions, UI design and accessibility analysis mapped to a target design system | Yes | The UAT application and the Azure OpenAI / APIM endpoint |
+| **DB Analyst** (`db-analyst.exe`) | Read-only MySQL connection string | Data dictionary, relationships, storage, stored logic, optional aggregate profiles, findings and migration plan | Yes | MySQL and Azure OpenAI / APIM |
+| **Application Log Analyst** (`log-analyst.exe`) | Read-only application log tree | Operational issues, usage, integrations, evidence and regression priorities | Yes | Azure OpenAI / APIM only for local copies |
+| **Support Docs Analyst** (`docs-analyst.exe`) | Single document or directory | Requirements, workflows, rules, decisions, acceptance gaps and Excel traceability | Offline preview; AI for `run` | Azure OpenAI / APIM only for local copies |
 
 ```mermaid
 flowchart LR
@@ -39,6 +45,10 @@ flowchart LR
   U -- "Edge or IE 11, test accounts, read-only" --> APP["Application (UAT)"]
   C --> AOAI["Your Azure OpenAI<br/>(through your APIM)"]
   U --> AOAI
+  B["DB Analyst"] -->|"verified TLS, read only"| DB["MySQL 5.7"]
+  B --> AOAI
+  LOG["Log snapshot"] --> L["Application Log Analyst"] --> AOAI
+  DOC["Approved documents"] --> S["Support Docs Analyst"] --> AOAI
 ```
 
 **What the toolkit analyses.** Java web applications (WAR, or EAR containing WARs) based on servlets and JSP. The deepest deterministic extraction covers Struts 1, Spring XML configuration, Hibernate / JPA, Quartz and `web.xml`. Applications on other Java frameworks are still decompiled and analysed by the AI agents, with fewer deterministic extractions. The UI Analyst works with any browser-based application.
@@ -55,7 +65,7 @@ Send the checklists below to the people concerned at the start; most of the elap
 
 | Item | Requirement | ✔ |
 |---|---|---|
-| Operating system | Windows Server 2016/2019/2022 or Windows 10/11, **x64** (validated on Windows 11 x64 and Windows Server 2016). **Windows Server 2012 R2**: Decompiler and UI Analyst only, see 0.1.1. For the UI Analyst: a desktop (Server with a GUI), since a browser is needed. | ☐ |
+| Operating system | Windows Server 2016/2019/2022 or Windows 10/11, **x64**. **Windows Server 2012 R2**: Decompiler, UI, DB, Log and Support Docs Analysts, see 0.1.1. For the UI Analyst: a desktop (Server with a GUI), since a browser is needed. | ☐ |
 | Resources (guidance) | 2 vCPU and 4 GB free RAM minimum; 4 vCPU / 8–16 GB recommended. Run the tools **one at a time**. | ☐ |
 | Disk | About 30 × the size of the WAR/EAR for the decompiler, plus about 1 GB for the tools and 1 GB for UI screenshots. | ☐ |
 | User account | A named Windows account that can sign in interactively (console or RDP). **No administrator rights are needed** to run the tools. | ☐ |
@@ -63,6 +73,7 @@ Send the checklists below to the people concerned at the start; most of the elap
 | Browser | Microsoft Edge, or Internet Explorer 11 on Windows Server 2012 R2 (needed only for the UI Analyst). | ☐ |
 | Java | See 0.2. | ☐ |
 | Network | HTTPS (443) to the APIM gateway; HTTP(S) to the UAT application URL. **No other internet access is needed.** | ☐ |
+| Database | TCP to MySQL (normally 3306), verified TLS 1.2+, a scoped read-only login and approval for the visible schemas. See [DB prerequisites](db-analysis-agent/PREREQUISITES.md). | ☐ |
 
 If the application server is under business load, run the tools outside business hours, or use another VM in the same network.
 
@@ -74,6 +85,9 @@ Windows Server 2012 R2 is older than the platforms some components support, so t
 |---|---|---|
 | Legacy Decompiler | **Runs** (with the server's Java 8 or a portable JDK 17) | Python 3.12 supports Windows Server 2012 R2 |
 | AI UI Analyst | **Runs**, with `"engine": "ie11"` (Internet Explorer 11) and `"runtime": "direct"` | Edge IE mode and the agent runtime need Windows 10 / Server 2016 or later |
+| DB Analyst | **Targeted**; run `check` on the actual server | Direct Chat Completions; no Node.js or browser required |
+| Log Analyst | **Targeted**; run `check` on the actual server | Same direct model client; no database connection |
+| Support Docs Analyst | **Targeted**; run `preview` and `check` on the actual server | No Office installation required |
 | Source Code Analysis Agents | **Does not run.** Copy `work\decompiler-out` to a Windows 10/11 or Server 2016+ machine that reaches the APIM gateway and run the Code Analyst there | Its agent runtime (Node.js) needs Windows 10 / Server 2016 or later |
 
 Additional checks for a 2012 R2 server:
@@ -101,7 +115,7 @@ Optional: a JDK 8 in addition to JDK 17 (`jdk.recompile_home`) measures recompil
 
 ### 0.3 Questions for the APIM / Azure OpenAI team
 
-The two AI tools call your Azure OpenAI deployment through API Management. Send these questions to the team that owns APIM; their answers map one-to-one to the configuration in Phase 2.
+The five AI tools call your Azure OpenAI deployment through API Management. The DB, Log and Support Docs Analysts need Chat Completions with strict JSON schema, not vision or function tools. Send these questions to the team that owns APIM; their answers map one-to-one to the configuration in Phase 2.
 
 | # | Question | Example answer | Goes into |
 |---|---|---|---|
@@ -152,7 +166,10 @@ Ask the application server administrator for a **read-only copy of exactly what 
 
 | Approval | Why | Owner | ✔ |
 |---|---|---|---|
-| Running unsigned executables | `legacy-decompiler.exe`, `code-analyst.exe`, `ui-analyst.exe`, `copilot-runtime.exe` (and `IEDriverServer.exe` for IE mode). If AppLocker/WDAC is enforced, allow them by path or hash; `SHA256SUMS.txt` lists every hash. | Security | ☐ |
+| Running unsigned executables | `legacy-decompiler.exe`, `code-analyst.exe`, `ui-analyst.exe`, `db-analyst.exe`, `log-analyst.exe`, `docs-analyst.exe`, `copilot-runtime.exe` (and `IEDriverServer.exe` for IE mode). If AppLocker/WDAC is enforced, allow them by path or hash; `SHA256SUMS.txt` lists every hash. | Security | ☐ |
+| Support documents | Approve the input set and sanitised business excerpts. See [Docs prerequisites](support-docs-analysis-agent/PREREQUISITES.md). | Business owner | ☐ |
+| Logs | Approve the read-only snapshot, aggregate AI evidence and restricted output location. See [Log prerequisites](log-analysis-agent/PREREQUISITES.md). | Application owner | ☐ |
+| Database scope | Approve catalog reads and pseudonymous metadata sent to the model. Approve `--profile` separately. | DBA, data owner | ☐ |
 | Antivirus exclusion (recommended) | The decompiler writes thousands of small files to `D:\modernisation\work`. | Security | ☐ |
 | Data to Azure OpenAI | Decompiled/original source (secrets and card-number patterns masked) and UAT screen content/screenshots are sent to **your** Azure OpenAI deployment. Its region / data zone determines residency. | Data owner | ☐ |
 | Confidential outputs | Decompiled source and reports are the application owner's intellectual property. Restrict NTFS permissions on `D:\modernisation\work`. | Data owner | ☐ |
@@ -220,8 +237,11 @@ D:\modernisation
 ├─ legacy-decompiler\      legacy-decompiler.exe, tools\ (decompiler jars)
 ├─ code-analyst\           code-analyst.exe
 ├─ ui-analyst\             ui-analyst.exe, drivers\IEDriverServer.exe, ie11-setup.ps1
-├─ copilot-runtime\        agent runtime used by both AI tools (found automatically)
-├─ config\                 decompiler.json, code-analysis.json, ui-agent.json
+├─ db-analyst\             db-analyst.exe
+├─ log-analyst\            log-analyst.exe
+├─ docs-analyst\           docs-analyst.exe
+├─ copilot-runtime\        agent runtime for Code and UI Analysts (found automatically)
+├─ config\                 decompiler.json, code-analysis.json, ui-agent.json, db-analysis.json, log-analysis.json, docs-analysis.json
 ├─ input\                  put the WAR/EAR here
 ├─ work\                   all outputs
 ├─ README.md               short operator guide
@@ -236,11 +256,14 @@ Nothing needs to be installed. To remove the toolkit later, delete the folder.
 .\legacy-decompiler\legacy-decompiler.exe --help
 .\code-analyst\code-analyst.exe --help
 .\ui-analyst\ui-analyst.exe --help
+.\db-analyst\db-analyst.exe --help
+.\log-analyst\log-analyst.exe --help
+.\docs-analyst\docs-analyst.exe --help
 ```
 
 Each prints its usage. If Windows reports that the program is blocked, the zip was not unblocked or application control needs the approval from 0.6.
 
-**Checkpoint 1:** `all files verified`, and the three `--help` commands work.
+**Checkpoint 1:** `all files verified`, and the six `--help` commands work.
 
 ---
 
@@ -248,7 +271,7 @@ Each prints its usage. If Windows reports that the program is blocked, the zip w
 
 ### 2.1 Choose the settings from the APIM answers
 
-Both AI tools use the same `ai` block, in `config\code-analysis.json` and `config\ui-agent.json`.
+The common `ai` settings are in `config\code-analysis.json`, `config\ui-agent.json`, `config\db-analysis.json`, `config\log-analysis.json` and `config\docs-analysis.json`.
 
 | APIM answer (0.3) | Setting | Value |
 |---|---|---|
@@ -318,7 +341,7 @@ Invoke-RestMethod -Method Post -Uri "$base/openai/responses?api-version=2025-04-
 
 | Situation | Action |
 |---|---|
-| Gateway certificate from an internal CA, or TLS inspection | The CA must be in the Windows certificate store (used by the UI Analyst's direct calls). **Also** export it as a Base-64 `.cer`/PEM file and set `$env:NODE_EXTRA_CA_CERTS = 'D:\certs\corp-root.pem'` — the agent runtime (both AI tools) does not read the Windows store. |
+| Gateway certificate from an internal CA, or TLS inspection | The CA must be in the Windows certificate store (used by the UI and DB Analysts' direct calls). **Also** export it as a Base-64 `.cer`/PEM file and set `$env:NODE_EXTRA_CA_CERTS = 'D:\certs\corp-root.pem'` — the Copilot runtime does not read the Windows store. |
 | Outbound proxy to the gateway | `$env:HTTPS_PROXY = 'http://<proxy>:<port>'`, and `$env:NO_PROXY = '<uat-host>'` so the application itself is not proxied. |
 
 ### 2.5 Verify
@@ -339,7 +362,7 @@ The real verification is each AI tool's `check` command (Phases 4 and 5): it pri
 
 ### 2.6 Provisioned throughput (PTU) and rate limits (HTTP 429)
 
-A provisioned deployment answers **HTTP 429** immediately when its utilisation reaches 100%, with `retry-after-ms` / `retry-after` headers saying when to try again. This is a traffic signal, not a failure. Both AI tools handle it the same way:
+A provisioned deployment answers **HTTP 429** immediately when its utilisation reaches 100%, with `retry-after-ms` / `retry-after` headers saying when to try again. DB Analyst retries twice before stopping. The UI and Code Analysts handle it as follows:
 
 | Situation | What the tools do | You see |
 |---|---|---|
@@ -355,7 +378,7 @@ Recommendations for PTU:
 - If waits are long: add PTUs, raise the wait budget (for example `"retry": {"max_wait_s": 1800}` in the UI Analyst's `ai` block, `"rate_limit_max_wait_s": 1800` in the Code Analyst's `analysis` block), or ask the Azure team about **spillover** to a standard deployment.
 - Do not add an APIM `retry` policy for 429 on this API in addition: the tools already retry, and both layers together multiply the attempts.
 
-**Checkpoint 2:** the APIM settings are filled in both AI configuration files, and the key is set in the current window.
+**Checkpoint 2:** the APIM settings are filled in the relevant AI configuration files, and the key is set in the current window.
 
 ---
 
@@ -691,6 +714,55 @@ Then run again with `--resume`. Also send `summary.json`, `report.md` and `menu-
 
 ---
 
+## Phase 5B: DB Analyst
+
+Independent of Phases 3–5. For MySQL 5.7.39 on RHEL 7.9, run from the Windows machine, not on the database server. Follow the [DB Analyst guide](db-analysis-agent/README.md) for connection string formats, permissions and troubleshooting. Enter the APIM settings in `config\db-analysis.json`. Supply `mysql_ca_file` for a private PEM CA chain if needed.
+
+```powershell
+.\db-analyst\db-analyst.exe check --config config\db-analysis.json
+.\db-analyst\db-analyst.exe run --config config\db-analysis.json
+```
+
+Enter the connection string only at the hidden prompt or through process-only `DB_CONNECTION_STRING`. A named database restricts scope; otherwise **all accessible non-system schemas** are analysed. `check` must print `READY` before proceeding. Only after separate approval, add `--profile` to `run` for bounded local aggregates (50 InnoDB tables, 20 columns each, 1,000 rows per table). No row values are returned. The connection closes before the agent sends pseudonymous catalog facts to the model.
+
+**Checkpoint 5B:** open `work\db-analysis-out\<UTC run>\report.html` and confirm scope, visibility gaps and skipped profiles with the DBA. Keep `analysis.json` and `report.md` confidential.
+
+---
+
+## Phase 5C: Application Log Analyst
+
+Run independently of the previous agents. Configure `config\log-analysis.json` as in Phase 2. Replace the example directory with an approved log snapshot. Do not put output inside it.
+
+```powershell
+.\log-analyst\log-analyst.exe check "D:\TFC11\logs"
+.\log-analyst\log-analyst.exe run   "D:\TFC11\logs"
+```
+
+The analyst reads nested directories, rotations, gzip and ZIP archives. Duplicate file content is counted once. Only aggregate evidence goes to the model. See the [operator guide](log-analysis-agent/README.md) for masking, file size and coverage limits.
+
+**Checkpoint 5C:** review `work\log-analysis-out\<UTC run>\report.html` for skipped files, timeline, frequent errors, HTTP activity and background work. Trace a few pattern IDs to their original files and lines. Treat recommendations as hypotheses and protect all reports.
+
+---
+
+## Phase 5D: Support Docs Analyst
+
+Use one file or an approved directory containing DOCX, text-based PDF, TXT and Markdown documents. A read-only local `preview` requires no AI credentials:
+
+```powershell
+.\docs-analyst\docs-analyst.exe preview "D:\approved-documents"
+```
+
+Review `preview_batches` in `work\docs-analysis-out\<preview>\analysis.json`. Filtering is not comprehensive PII detection. If necessary, redact a copy and repeat. After approval, configure `config\docs-analysis.json` as in Phase 2. Use the same unchanged input:
+
+```powershell
+.\docs-analyst\docs-analyst.exe check "D:\approved-documents"
+.\docs-analyst\docs-analyst.exe run   "D:\approved-documents"
+```
+
+**Checkpoint 5D:** review the HTML assessment and `traceability.xlsx`. Follow requirement and evidence IDs to the document location. Validate suspected conflicts, unconfirmed scenario links and missing criteria with business owners. See the [operator guide](support-docs-analysis-agent/README.md) for limits and supported layouts.
+
+---
+
 ## Phase 6: Review the results
 
 Suggested review sessions:
@@ -699,10 +771,12 @@ Suggested review sessions:
 |---|---|---|
 | Inventory and technical debt | Architect, application support | Decompiler `libraries.csv`, `entrypoints.csv`, `dead-code.csv`; Code Analyst architecture section |
 | Business rules | Business analyst, key users | Code Analyst `rules.json` / report rules section; UI Analyst screen validations and `components\validation-rules.csv`. Confirm, correct or reject each rule. |
+| Requirements and acceptance | Business owner, test lead | Compare the Support Docs Analyst register with code, UI and log evidence. Distinguish proposed behaviour from observed behaviour and test results. |
 | Features and screen specification | Business analyst, product owner, UX | UI Analyst `components\features.csv` and `component-report.html` (every control with its behaviour and validations) |
 | Security and risk | Security, architect | Code Analyst `findings.json` (by severity, with CWE) |
 | Access model | Application owner, security | UI Analyst `role-matrix.csv`, `blocked-actions.csv`, `components\role-differences.csv` |
 | Target and migration plan | Architects, programme lead | Code Analyst migration waves, decisions, risks, quick wins; UI Analyst design mapping |
+| Database | DBA, architect, data owner | DB Analyst findings, schema inventory, relationships, stored logic and migration advice; compare with source SQL and ORM mappings |
 
 AI-generated content is evidence-based but must be validated by people who know the application. Items marked *Probable* or *To verify* need confirmation.
 
@@ -715,6 +789,7 @@ To share results outside the analysis machine, copy the HTML reports and JSON/CS
 1. Ask the APIM team to **revoke or rotate the subscription key**.
 2. Close the PowerShell windows (environment variables with key and passwords disappear). If `setx` was used, remove those variables.
 3. Disable or reset the UI test accounts if they were created for the analysis.
+   Ask the DBA to revoke temporary database access and remove `DB_CONNECTION_STRING` from any remaining session.
 4. Archive the reports according to your retention policy; **delete** `work\decompiler-out\decompiled`, `unpacked` and `work\code-analysis-out\workspace` when no longer needed.
 5. Remove application-control and antivirus exceptions created for the toolkit, and the IE mode settings if they were added only for it.
 6. Delete `D:\modernisation` when finished.

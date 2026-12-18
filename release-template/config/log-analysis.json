@@ -1,0 +1,11 @@
+{
+  "ai": {
+    "endpoint": "https://<apim-gateway-host>/<api-url-suffix>",
+    "model": "<deployment-name>",
+    "api_style": "deployments",
+    "api_version": "2025-04-01-preview",
+    "auth_header": "api-key",
+    "headers": {}
+  },
+  "output_dir": "..\\work\\log-analysis-out"
+}

@@ -1,6 +1,6 @@
 # Legacy application modernisation toolkit
 
-Three tools that recover how a legacy Java web application works, from the deployed archive and from its user interface, and turn that into a modernisation analysis. The two AI tools use **your existing Azure OpenAI deployment**, called directly or through **Azure API Management (APIM)**, with an API key or APIM subscription key. No Azure provisioning, Azure CLI or Entra ID sign-in is needed, and nothing is sent anywhere else.
+Six tools recover how a legacy application works from its archive, source, UI, database, application logs and supporting documents. The five AI tools use **your existing Azure OpenAI deployment**, called directly or through **Azure API Management (APIM)**, with an API key or APIM subscription key. No Azure provisioning, Azure CLI or Entra ID sign-in is needed.
 
 ## Start here
 
@@ -8,7 +8,7 @@ Three tools that recover how a legacy Java web application works, from the deplo
 
 | If… | Do this |
 |---|---|
-| **The target Windows server has no Python or internet access** (typical application server) | Build the executables once on a connected Windows machine with Python 3.12 x64 (`.\build-release.ps1 -Out C:\build\modernisation`), copy the folder to the server, then follow its `README.md` (the same file as [release-template/README.md](release-template/README.md)). Python, pip and installation are not needed on the server; only the APIM / Azure OpenAI endpoint must be reachable. Details in Phase 1 of the guide. |
+| **The target Windows server has no Python or internet access** (typical application server) | Build the executables once on a connected Windows machine with Python 3.12 x64 (`.\build-release.ps1 -Out C:\build\modernisation`), copy the folder to the server, then follow its `README.md` (the same file as [release-template/README.md](release-template/README.md)). Python, pip and installation are not needed on the server. Provide network access to APIM / Azure OpenAI and the relevant application or database. Details in Phase 1 of the guide. |
 | **You prefer a Python installation on an analysis VM** | Use each package's `install.ps1` and README (below). |
 
 **What to prepare** (details in each package's PREREQUISITES):
@@ -16,10 +16,13 @@ Three tools that recover how a legacy Java web application works, from the deplo
 1. A copy of the deployed **WAR/EAR**, and Java on the machine that runs the decompiler (a portable JDK 17 ZIP is best; Java 8 works).
 2. From the APIM / Azure OpenAI team: the **endpoint**, **deployment name**, **subscription key header** and a **key**. Section *Azure OpenAI behind API Management* below lists the exact questions.
 3. For the UI Analyst: the **UAT URL**, **one test account per role** (no MFA or CAPTCHA), and Microsoft Edge on the machine.
+4. For the DB Analyst: a **read-only MySQL 5.7 connection string**, database network access and a trusted TLS certificate. See [DB prerequisites](db-analysis-agent/PREREQUISITES.md).
+5. For the Log Analyst: a **readable directory** containing application logs, preferably a stable copy. See [Log prerequisites](log-analysis-agent/PREREQUISITES.md).
+6. For the Support Docs Analyst: **a document or directory** containing DOCX, text PDF, TXT or Markdown files. See [Docs prerequisites](support-docs-analysis-agent/PREREQUISITES.md).
 
 **What it analyses:** Java web applications (WAR, or EAR with WARs) built on servlets/JSP. The deepest deterministic extraction covers Struts 1, Spring XML configuration, Hibernate / JPA, Quartz and `web.xml`. Other Java frameworks are decompiled and analysed by the AI agents with fewer deterministic extractions. The UI Analyst works with any browser-based application.
 
-## The three tools
+## The six tools
 
 Each one has its own installer, configuration, README and **PREREQUISITES**. They can run on the same Windows machine, including the application server itself, or on separate VMs.
 
@@ -28,6 +31,9 @@ Each one has its own installer, configuration, README and **PREREQUISITES**. The
 | **AI UI Analyst** | [ui-analysis-agent](ui-analysis-agent/README.md) | Signs in as each business role through Edge (standard or IE mode) or Internet Explorer 11. Explores the screens safely in read-only mode and checks role access. Inventories every component (properties, behaviour, validations, per-role availability) and the features of each screen. Produces a functional and UI design analysis for modernisation. | Yes (Azure OpenAI; optional Copilot SDK runtime) | Browser access to a **UAT** instance with test accounts |
 | **Legacy Decompiler** | [code-decompiler](code-decompiler/README.md) | Extracts descriptors, configuration, SQL, integrations and entry points from the deployed WAR/EAR. Reconstructs the source with three decompilers and measures their fidelity. | No (deterministic, offline) | A read-only **copy** of the deployed artifact |
 | **Source Code Analysis Agents** | [source-code-analysis-agent](source-code-analysis-agent/README.md) | Architect, component, cross-cutting and planner agents analyse the decompiled or original source. They produce verified business rules, findings, component assessments and a migration plan. | Yes (Azure OpenAI through the GitHub Copilot SDK runtime) | None |
+| **DB Analyst** | [db-analysis-agent](db-analysis-agent/README.md) | Discovers MySQL schema, relationships, indexes and stored logic. Produces evidence, migration findings and optional bounded aggregate profiles. | Yes (direct Azure OpenAI/APIM) | Read-only database connection; no application access |
+| **Application Log Analyst** | [log-analysis-agent](log-analysis-agent/README.md) | Discovers logs, rotations and archives; identifies recurring problems, application activity and modernisation priorities. | Yes (direct Azure OpenAI/APIM) | Read-only directory or copy |
+| **Support Docs Analyst** | [support-docs-analysis-agent](support-docs-analysis-agent/README.md) | Maps requirements, roles, workflows, rules, acceptance criteria, gaps and decisions to evidence and an Excel traceability workbook. | Offline preview; full review via Azure OpenAI/APIM | Read-only document or directory |
 
 ```mermaid
 flowchart LR
@@ -42,6 +48,10 @@ flowchart LR
   U -- "Edge IE mode, test accounts" --> APP
   U --> F["Azure OpenAI<br/>existing deployment"]
   C --> F
+  DB["DB Analyst"] -->|"read only"| MYSQL["MySQL 5.7"]
+  DB --> F
+  LOG["Log directory"] --> L["Application Log Analyst"] --> F
+  DOC["Approved support documents"] --> S["Support Docs Analyst"] --> F
 ```
 
 ## Recommended order
@@ -49,8 +59,13 @@ flowchart LR
 1. **Legacy Decompiler.** Copy the deployed artifact from the application VM and run `legacy-decompiler run`.
 2. **Source Code Analysis Agents.** Run them on the decompiler output. When the original source code is obtained, run them again with `input.source_dirs` into a new `output_dir`, and compare the two reports.
 3. **AI UI Analyst.** Run it on the UAT instance, with `app.declared_paths_file` pointing at the decompiler's `actions.json`, then run `ui-analyst design`.
+4. **DB Analyst.** Run independently of the other tools. Use `db-analyst check` then `db-analyst run` with `--config config\db-analysis.json`. Add `--profile` only with approval.
+5. **Log Analyst.** Run independently with `log-analyst check "D:\logs"` then `log-analyst run "D:\logs"`. The packaged executable discovers its configuration automatically.
+6. **Support Docs Analyst.** Run `docs-analyst preview "D:\documents"` locally, approve sanitised excerpts, then `check` and `run`. Compare the expected behaviour with observed code, UI and logs.
 
 ## Prerequisites at a glance
+
+The DB, Log and Support Docs Analysts target Windows Server 2012 R2 x64 with KB2999226 or newer and use Python 3.12 x64 for the build only. All three use Azure OpenAI/APIM Chat Completions with structured outputs for AI review. Only DB Analyst needs MySQL access. The other tools have these requirements:
 
 | | AI UI Analyst | Legacy Decompiler | Source Code Analysis Agents |
 |---|---|---|---|
@@ -68,7 +83,7 @@ Each package's `check` command verifies its prerequisites and prints **READY** o
 
 ## Azure OpenAI behind API Management
 
-Both AI packages share these `ai` settings (details in each README):
+All five AI packages share these `ai` settings (details in each README):
 
 | Key | Typical APIM value |
 |---|---|
@@ -79,7 +94,7 @@ Both AI packages share these `ai` settings (details in each README):
 | `auth_header` | `api-key` or `Ocp-Apim-Subscription-Key` (whichever the APIM API uses) |
 | key | APIM subscription key in `AZURE_OPENAI_API_KEY` |
 
-The APIM API must expose `POST …/deployments/{id}/chat/completions` (UI Analyst) and `POST …/responses` (Source Code Analysis Agents, and the UI Analyst `copilot` runtime). Reasoning models accept function tools only through the Responses API.
+The APIM API must expose `POST …/deployments/{id}/chat/completions` (UI, DB, Log and Support Docs Analysts) and `POST …/responses` (Source Code Analysis Agents, and the UI Analyst `copilot` runtime). Reasoning models accept function tools only through the Responses API.
 
 ## Running on the application server (executables)
 
@@ -101,6 +116,9 @@ Copy everything to the VMs. Then:
 
 ## Data handling summary
 
-- **No passwords or keys in configuration files.** Role passwords and the Azure OpenAI API key or APIM subscription key come from environment variables. The endpoint and deployment name can be typed in when the tools start. The key is sent only in the configured header; no Windows or Azure CLI identity token is ever sent to the endpoint.
-- **What reaches the model.** Only your Azure OpenAI deployment (directly or through your APIM) receives content: screen text and screenshots, or sanitised code. Secret-looking values and card numbers are masked before sending. No GitHub sign-in is used and Copilot runtime telemetry is off by default.
+- **No passwords or keys in configuration files.** Role passwords and the Azure OpenAI API key or APIM subscription key come from environment variables. Set the endpoint and deployment name in the configuration or environment. The key is sent only in the configured header; no Windows or Azure CLI identity token is ever sent to the endpoint.
+- **What reaches the model.** Only your Azure OpenAI deployment (directly or through your APIM) receives content: screen text and screenshots, sanitised code or pseudonymous database metadata. Secret-looking values and card numbers are masked before sending. No GitHub sign-in is used and Copilot runtime telemetry is off by default.
 - **Confidential outputs.** Decompiled sources and analysis outputs are confidential. Restrict folder permissions, and apply your retention policy.
+- **DB Analyst.** Use the hidden prompt or process-only `DB_CONNECTION_STRING`. Only pseudonymous structural metadata is sent to AI. Original identifiers and optional aggregate profiles stay in the local reports.
+- **Log Analyst.** Only predefined aggregate evidence goes to AI. Masked examples and source references remain local.
+- **Support Docs Analyst.** Only approved sanitised excerpts and generated evidence IDs are eligible for AI review. Inspect `preview_batches` locally before `run`.

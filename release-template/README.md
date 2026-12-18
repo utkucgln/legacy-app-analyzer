@@ -7,10 +7,13 @@ This folder runs on the application server (Windows x64) **without Python, pip o
 | `legacy-decompiler\` | `legacy-decompiler.exe` and the decompiler jars (`tools\`). Needs a Java runtime on the server (see step 2). |
 | `code-analyst\` | `code-analyst.exe`: Source Code Analysis Agents. |
 | `ui-analyst\` | `ui-analyst.exe`: AI UI Analyst, with `drivers\IEDriverServer.exe` (Edge IE mode and Internet Explorer 11), `ie11-setup.ps1` and the Playwright engine (standard Edge). |
-| `copilot-runtime\` | GitHub Copilot SDK runtime, shared by both AI tools and found automatically. |
+| `db-analyst\` | `db-analyst.exe`: read-only MySQL 5.7 analysis. |
+| `log-analyst\` | `log-analyst.exe`: read-only application log discovery and analysis. |
+| `docs-analyst\` | `docs-analyst.exe`: read-only support document analysis and requirements traceability. |
+| `copilot-runtime\` | GitHub Copilot SDK runtime, shared by the Code and UI Analysts and found automatically. |
 | `config\` | Configuration templates. Relative paths are resolved against this folder. |
 | `input\` | Put the copy of the deployed WAR/EAR here (the templates expect `app.war`; change `artifact` for another name). |
-| `work\` | Outputs of all three tools. |
+| `work\` | Outputs of all six tools. |
 | `SHA256SUMS.txt` | SHA-256 of every file, for integrity checks after the transfer. |
 
 **What the toolkit analyses:** Java web applications (WAR, or EAR containing WARs) built on servlets/JSP. The deepest extraction is for Struts 1, Spring XML configuration, Hibernate / JPA, Quartz and `web.xml`; other Java frameworks are decompiled and analysed by the AI agents, with fewer deterministic extractions. The UI Analyst works with any browser-based application (form sign-in or SSO).
@@ -24,7 +27,7 @@ cd D:\modernisation
 Get-Content SHA256SUMS.txt | ForEach-Object { $h, $f = $_ -split '  ', 2; if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $h) { "MISMATCH $f" } }
 ```
 
-If AppLocker or WDAC is enforced, allow the three `.exe` files and `copilot-runtime\*\copilot-runtime.exe`, which is in the same folder as `runtime.node`. If antivirus scanning is aggressive, exclude `D:\modernisation\work`.
+If AppLocker or WDAC is enforced, allow the six `.exe` files and `copilot-runtime\*\copilot-runtime.exe`, which is in the same folder as `runtime.node`. If antivirus scanning is aggressive, exclude `D:\modernisation\work`.
 
 ## 2. Legacy Decompiler (no AI, offline)
 
@@ -45,7 +48,7 @@ If AppLocker or WDAC is enforced, allow the three `.exe` files and `copilot-runt
 
 ## 3. Azure OpenAI through API Management
 
-Both AI tools read the same `ai` block. Ask the APIM team for:
+All five AI tools share the following `ai` settings. Ask the APIM team for:
 
 | Value | Config key | Example |
 |---|---|---|
@@ -55,7 +58,7 @@ Both AI tools read the same `ai` block. Ask the APIM team for:
 | API version | `ai.api_version` | `2025-04-01-preview` (style `deployments` only) |
 | Subscription key header | `ai.auth_header` | `api-key` (typical for Azure OpenAI imports) or `Ocp-Apim-Subscription-Key` (APIM default). Use `Authorization` if the API accepts the key as a bearer token. |
 | Extra non-secret headers | `ai.headers` | `{}` |
-| Operations the API must expose | | `POST deployments/{id}/chat/completions` (UI Analyst, direct runtime) and `POST responses` (Code Analyst, and the UI Analyst `copilot` runtime) |
+| Operations the API must expose | | `POST deployments/{id}/chat/completions` (DB, Log, Support Docs and UI Analysts, direct runtime) and `POST responses` (Code Analyst, and the UI Analyst `copilot` runtime) |
 
 The **APIM subscription key** goes only into an environment variable of the console session, never into a file:
 
@@ -65,7 +68,7 @@ $env:AZURE_OPENAI_API_KEY = (New-Object Net.NetworkCredential('', (Read-Host -As
 
 The tools send this key only in the configured header. They never send a Windows or Azure CLI identity token to the gateway.
 
-The `check` command prints the exact URL and header name it uses, and makes a real call. For the Copilot runtime, that call includes a tool call, because the agents depend on function tools. On failure it prints the most likely fix:
+The `check` command makes a real model call. The Code and UI Analysts also print the URL and header name. For the Copilot runtime, that call includes a tool call, because those agents depend on function tools. On failure it prints the most likely fix:
 
 | Result | Fix |
 |---|---|
@@ -127,6 +130,47 @@ The reports are `work\ui-analysis-out\report.html`, `work\ui-analysis-out\compon
 
 The analyst works in read-only mode: it never clicks save, submit, approve, delete or similar actions, and lists them in `blocked-actions.csv` instead. Use test accounts without MFA or CAPTCHA, and point it at a UAT instance, not at production, even when it runs on the same server.
 
-## 6. Help
+## 6. DB Analyst
 
-Step-by-step instructions for every phase, the questions for your APIM team, and a troubleshooting table are in `HANDOVER-GUIDE.md` in the repository. Each tool's `check` prints the most likely fix for any failure. The full documentation for each tool (all configuration keys, outputs and troubleshooting) is in the README and PREREQUISITES of its folder in the repository: `code-decompiler/`, `source-code-analysis-agent/`, `ui-analysis-agent/`.
+Configure `config\db-analysis.json` as in step 3 (Chat Completions with structured output). Use verified TLS 1.2+ to MySQL 5.7. If needed, set `mysql_ca_file` to the DBA's PEM CA chain relative to `config`. Use a dedicated read-only login with SELECT and optional SHOW VIEW on approved schemas only.
+
+```powershell
+.\db-analyst\db-analyst.exe check --config config\db-analysis.json
+.\db-analyst\db-analyst.exe run --config config\db-analysis.json
+```
+
+Paste the connection string at the hidden prompt (or set process-only `DB_CONNECTION_STRING`). Examples: `mysql://reader:ENCODED_PASSWORD@host/db`, `jdbc:mysql://host/db?user=reader&password=ENCODED_PASSWORD`, `Server=host;Database=db;Uid=reader;Pwd=PASSWORD;`. If no database is named, **all visible non-system schemas** are in scope. Do not include credentials in files or command arguments.
+
+Only with DBA approval, add `--profile` to `run` for local aggregate counts over up to 1,000 rows and 20 columns per eligible InnoDB table, 50 tables total. The agent disconnects before sending pseudonymous metadata to AI. Inspect `work\db-analysis-out\<UTC run>\report.html`, `report.md` and `analysis.json`. Confirm incomplete visibility and AI hypotheses with the DBA. Close the console and revoke temporary access.
+
+## 7. Application Log Analyst
+
+Configure `config\log-analysis.json` as in step 3 (Chat Completions with structured outputs). Point to a read-only copy of the application log tree, not an entire drive. Keep outputs outside this tree.
+
+```powershell
+.\log-analyst\log-analyst.exe check "D:\TFC11\logs"
+.\log-analyst\log-analyst.exe run   "D:\TFC11\logs"
+```
+
+Subfolders, backups, rotations, gzip and ZIP files are discovered automatically. Exact decompressed copies count once. The model receives aggregate evidence only. Review `work\log-analysis-out\<UTC run>\report.html`, `report.md` and `analysis.json` for recurring issues, activity, timeline, recommendations and skipped sources. File paths, masked examples and component names remain confidential.
+
+## 8. Support Docs Analyst
+
+Use a single DOCX, selectable-text PDF, TXT or Markdown file, or a directory. Run a local preview before approving any document excerpts for the model. Keep the output outside the input folder.
+
+```powershell
+.\docs-analyst\docs-analyst.exe preview "D:\approved-documents"
+```
+
+Inspect `preview_batches` in the local `analysis.json`. Redact any remaining sensitive text on a working copy and repeat. After approval, set `config\docs-analysis.json` and the key as in step 3, then use the same unchanged inputs:
+
+```powershell
+.\docs-analyst\docs-analyst.exe check "D:\approved-documents"
+.\docs-analyst\docs-analyst.exe run   "D:\approved-documents"
+```
+
+Review `work\docs-analysis-out\<run>\report.html`, `report.md`, `analysis.json` and `traceability.xlsx`. Verify proposed scenario links and AI findings with the business owner. There is no OCR or automatic confirmation of test results.
+
+## 9. Help
+
+Step-by-step instructions for every phase, the questions for your APIM team, and a troubleshooting table are in `HANDOVER-GUIDE.md` in the repository. Each tool's `check` prints the most likely fix for any failure. The full documentation for each tool is in the README and PREREQUISITES of its folder: `code-decompiler/`, `source-code-analysis-agent/`, `ui-analysis-agent/`, `db-analysis-agent/`, `log-analysis-agent/`, `support-docs-analysis-agent/`.
