@@ -520,6 +520,8 @@ Every rule and finding quotes the code it is based on; the quote was checked aga
 | `roles` | One entry per role: `username`, `password_env` (name of the environment variable that holds the password) and a short `description`. Add or remove roles as needed. |
 | `safety.mode` | `read_only` (keep). `probe` submits invalid input to learn validations — only on a disposable environment with the owner's consent. |
 | `limits.max_steps_per_role` | Browser actions per role. **30 for the first run**, then 150–300. |
+| `limits.menu_sweep_max_clicks` | Clicks per role for the menu sweep, which opens every menu entry the AI-led exploration did not open (default 300; no model calls) |
+| `safety.allow_menu_links`, `safety.menu_deny_words` | Menu entries are opened even when their label contains a business word ("Authorise queue", "Run reports"); only sign-out words (`menu_deny_words`) and destructive words block them. Buttons and record actions in grids still follow `safety.deny_words`. |
 | `limits.max_minutes`, `limits.max_llm_calls` | Time and call budget per run |
 | `design.target_design_system` | Target for the UI component mapping (default Fluent UI React v9) |
 | `ai.*` | From Phase 2. `ai.runtime`: `direct` (default, fewer tokens) or `copilot` (agent runtime; needs `/responses` and Windows 10 / Server 2016 or later). On Windows Server 2012 R2 keep `direct`. |
@@ -672,11 +674,18 @@ Do not use the mouse or keyboard in the analyst's browser window while it runs. 
 | `role-matrix.csv` | Which role reaches which screen by clicking (plus direct-URL attempts when `browser.navigation = "urls"`) |
 | `blocked-actions.csv` | Data-changing actions the safety guard did **not** execute (evidence of each role's write capabilities) |
 | `transitions.csv` | Navigation graph |
+| `menu-coverage.csv` | Every menu entry per role: opened or not, and why not |
 | `design\design-report.html` | Design system, components, tokens, accessibility and usability issues, legacy technology, mapping to the target design system |
 | `crawler-sessions.txt` | Session IDs of the analyst, to exclude its traffic from server-log analyses |
 | `llm-calls.jsonl`, `run.log` | Model calls (no content) and run log |
 
-If important screens are missing: add search values (`app.sample_values`), add paths (`app.start_paths`), raise `max_steps_per_role`, and run again with `--resume`.
+If important screens are missing, open the sections *Why exploration ended* and *Menu entries never opened* in `report.html`:
+
+- **Entry blocked:** the label contains a word from `safety.menu_deny_words`; remove the word if the entry only navigates.
+- **Entry not tried:** raise `limits.menu_sweep_max_clicks` / `limits.max_minutes`.
+- **Screen behind a search:** add search values (`app.sample_values`).
+
+Then run again with `--resume`. Also send `summary.json`, `report.md` and `menu-coverage.csv` to the team, with the names of the missing screens and how users open them.
 
 **Checkpoint 5:** `report.html` lists screens for every role, `role-matrix.csv` is plausible to the application owner, and `components\component-report.html` and `design\design-report.html` exist.
 

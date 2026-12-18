@@ -16,6 +16,7 @@ Before installing, read [PREREQUISITES.md](PREREQUISITES.md).
 |---|---|
 | Login | Finds the login controls, or uses configured selectors, and signs each role in. |
 | Planner / Navigator | Decide which menu item, link or tab to explore next, within a step and time budget per role. |
+| Menu sweep (no AI) | When the Planner/Navigator have finished a role, opens every menu entry the role was shown but that was not opened yet, including entries of hover/drop-down menus and collapsed tree menus. See [Menu coverage](#menu-coverage). |
 | Guard | The safety policy. In `read_only` mode it blocks any action that could change data. Arabic and English keywords are covered. |
 | Screen Analyst | Describes each screen: business purpose, fields, validations shown, actions and module. |
 | Judge / Comparator | Detect duplicate screens, compare what each role sees, and (with `browser.navigation = "urls"`) run the direct-URL access check per role. |
@@ -64,6 +65,10 @@ Single executable folder (no Python on the target, for example the application s
 | `browser.proxy` | `direct` | `direct`, `system`, or `host:port`. |
 | `safety.mode` | `read_only` | `read_only`, `probe` or `full`. Use `full` only on disposable environments. |
 | `limits.max_steps_per_role` / `max_minutes` / `max_llm_calls` | 150 / 240 / 2000 | Budgets per run. |
+| `limits.max_replans` | 5 | How many times the Planner may add goals for a role when its goals run out. |
+| `limits.menu_sweep_max_clicks` | 300 | Clicks per role for the menu sweep (0 turns it off). The sweep makes no model calls, except the analysis of newly found screens. |
+| `safety.allow_menu_links` | `true` | Menu entries only open screens, so business words in their label (for example "Authorise queue", "Run reports", "Release holds") do not block them. Buttons, form submissions and links in data grids (record actions such as "Approve" on a row) still follow `safety.deny_words`. Set `false` to apply `deny_words` to menu entries too. |
+| `safety.menu_deny_words` | sign-out words | Words that still block a menu entry (log out, sign off, exit ...). Words for deleting, removing, purging or terminating are always blocked. |
 | `phases` | explore, access_check, components, design, report on | Turn phases on or off. `probe` is off by default. |
 | `components.max_screens` / `max_components_per_screen` | 200 / 150 | Screens analysed by the Component Analyst, and components sent to it per screen (visible ones first). The measured inventory itself is not limited by these. |
 | `components.max_output_tokens` | 12000 | Output budget of one component analysis call; raise it for screens with very many controls. |
@@ -123,6 +128,7 @@ Each component is compared across roles: enabled, disabled, read-only, hidden or
 | `report.html`, `report.md` | Functional UI analysis: screens per role and module, navigation, role matrix, blocked actions, coverage. |
 | `screens.json`, `transitions.csv` | Screen inventory (fields, actions, purpose) and the navigation graph. |
 | `role-matrix.csv`, `blocked-actions.csv` | Which role reaches which screen, and the actions the safety guard blocked. |
+| `menu-coverage.csv` | Every menu entry each role was shown: opened or not, why not (blocked by the safety policy, not reached, not tried), the path from the landing page and the screen it opened. |
 | `screenshots/<role>/` | One screenshot per distinct screen. |
 | `components/component-report.html` | Feature catalogue, role differences, and per screen every component with properties, behaviour, validations and per-role availability. |
 | `components/component-inventory.csv`, `.json` | One row per component (all measured properties, events, behaviour, validations, AI interpretation, one column per role). |
@@ -132,6 +138,24 @@ Each component is compared across roles: enabled, disabled, read-only, hidden or
 | `facts.json`, `design/facts.json`, `components/facts.json` | Evidence facts, which can be combined with the other packages' outputs. |
 | `crawler-sessions.txt` | Session IDs used by the analyst, so its traffic can be excluded from server log analysis. |
 | `state.json`, `llm-calls.jsonl`, `run.log` | Resumable state, model call log and run log. |
+
+## Menu coverage
+
+The Planner and Navigator decide what to open next, and may finish a role while some menu entries are still unopened. Several mechanisms make sure every screen in a role's menus is reached:
+
+- **Menu entries are recognised.** A link counts as a menu entry when it is in a navigation container (a `nav` element, or a class or id such as menu, nav, sidebar or tab), in a hover/drop-down menu, or shown on two or more screens (the application frame: top menus, tree menus, menu frames). Links on the landing page are opened as well. Record actions in data grids, such as "Approve" on a row, are never menu entries.
+- **Hidden menus.** Hover menus (opened by `onmouseover`), collapsed tree menus, image-map menus (`<area>`) and elements with `role="menuitem"`, `"tab"` or `"treeitem"` are recognised. The analyst opens the hover menu and clicks the entry with a script, so no mouse movement is needed.
+- **Menu sweep.** When the AI-led exploration of a role ends, every menu entry the role was shown but has not opened is opened, without model calls. Entries that only appear after opening a sub-menu are reached by replaying the clicks from the landing page. If the sweep finds new screens, the Planner gets one more round to explore their sub-screens (searches, details).
+- **Look-alike screens.** Tabs and reports that share the address, headings, fields and columns are told apart by the selected tab or highlighted menu entry (class `active`, `selected` or `current`, or `aria-selected` / `aria-current`).
+- **Reasons are reported.** `report.html` has the sections *Why exploration ended* (per role: steps, screens, menu entries opened of those seen, sweep result), *Menu entries never opened* (with the reason) and *Screens reached from several menu entries* (screens that may really be several). An exploration interrupted by repeated browser or model errors continues on `--resume`.
+
+If screens are still missing, check *Menu entries never opened* first:
+
+- **Blocked by the safety policy:** the label holds a word from `safety.menu_deny_words`, or a destructive word. Remove the word from the list if the entry only navigates.
+- **Not tried:** raise `limits.menu_sweep_max_clicks` or `limits.max_minutes`, then run with `--resume`.
+- **Not reached:** the entry is only shown inside a pop-up window, or after a search; add `app.sample_values`.
+
+Screens reached only through a search, a pop-up window or a right-click menu still depend on the AI-led exploration.
 
 ## Troubleshooting
 
@@ -150,3 +174,4 @@ Each component is compared across roles: enabled, disabled, read-only, hidden or
 | `still rate-limited (HTTP 429) after waiting …` | The deployment stayed saturated longer than `ai.retry.max_wait_s` (default 900 s) for one call. That call is given up (a screen analysis is retried later in the run and on `--resume`); add capacity, run outside peak hours or raise `ai.retry.max_wait_s`. |
 | `STOPPED EARLY: the gateway's token quota is used up` | APIM `llm-token-limit` quota (HTTP 403) for the period is spent. The reports are written with what was collected; run `run --resume` after the quota resets or is raised. |
 | Search screens are never reached | Add valid identifiers to `app.sample_values`. |
+| Fewer screens than the users see | Open *Menu entries never opened* in `report.html` (or `menu-coverage.csv`). It lists every menu entry not opened, with the reason. See [Menu coverage](#menu-coverage). |

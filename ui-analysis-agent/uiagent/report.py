@@ -49,6 +49,15 @@ def write(out: Path, cfg: dict, state: RunState, matrix: list[dict], narrative: 
         w.writeheader()
         w.writerows(state.transitions)
     (out / "crawler-sessions.txt").write_text("\n".join(state.sessions), encoding="utf-8")
+    with (out / "menu-coverage.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["role", "menu_entry", "kind", "status", "reason", "path_from_landing_page", "opened_screen"])
+        for role, items in state.menus.items():
+            for it in sorted(items.values(), key=lambda x: (x["status"], x["label"])):
+                if it.get("menu") and it["kind"] != "hover":
+                    path = it["vpath"] if it.get("vpath") is not None else it.get("path") or []
+                    w.writerow([role, it["label"], it["kind"], it["status"], it.get("reason", ""),
+                                " > ".join(s["label"] or "?" for s in path), _screen_name(state, it.get("opened_screen", ""))])
     facts = _facts(state, matrix, roles)
     (out / "facts.json").write_text(json.dumps(facts, indent=1, ensure_ascii=False), encoding="utf-8")
     md = _markdown(cfg, state, screens, matrix, narrative, coverage, roles)
@@ -106,6 +115,62 @@ def _facts(state: RunState, matrix: list[dict], roles: list[str]) -> list[dict]:
         facts.append(_fact("finding", f"[{f['severity']}] {f['title']}: {f['detail']}", [f"role:{r}" for r in f["roles"]],
                            "role comparison (AI)", "To verify"))
     return facts
+
+
+# ---------------------------------------------------------------- menu coverage
+
+STATUS_TEXT = {"seen": "not tried (exploration ended first)", "trying": "not tried (run interrupted)",
+               "blocked": "blocked by the safety policy", "not_reached": "could not be reached again", "error": "browser error"}
+
+
+def _screen_name(state: RunState, sig: str) -> str:
+    s = state.screens.get(sig)
+    return ((s.analysis or {}).get("screen_name") or s.title) if s else ""
+
+
+def _menu_lines(state: RunState, roles: list[str]) -> list[str]:
+    lines: list[str] = []
+    if state.explore_end:
+        lines += ["## Why exploration ended", "",
+                  "| Role | Reason the AI-led exploration ended | Steps | Screens | Menu entries opened / seen | Menu sweep |",
+                  "|---|---|---|---|---|---|"]
+        for r in roles:
+            x = state.explore_end.get(r)
+            if x:
+                lines.append(f"| {r} | {_md_escape(x['reason'])} | {x['steps']} | {x['screens']} | "
+                             f"{x.get('menu_items_opened', 0)} / {x.get('menu_items_seen', 0)} | {x['sweep_opened']} entries opened, "
+                             f"{x['sweep_new_screens']} new screens, {x['sweep_clicks']} clicks; {_md_escape(x['sweep_stopped'])} |")
+        lines += ["", "After the AI-led exploration, the menu sweep opens every menu entry not opened yet (no model calls).", ""]
+    missing = {r: [it for it in (state.menus.get(r) or {}).values() if it.get("menu") and it["kind"] != "hover" and it["status"] != "opened"]
+               for r in roles}
+    if any(missing.values()):
+        lines += ["## Menu entries never opened", "",
+                  "Full list with the path from the landing page: `menu-coverage.csv`. Blocked entries: adjust `safety.deny_words` / "
+                  "`safety.menu_deny_words` if they are only navigation; entries not tried: raise `limits.menu_sweep_max_clicks` or "
+                  "`limits.max_minutes` and run again with `--resume`.", "",
+                  "| Role | Menu entry | Status | Detail |", "|---|---|---|---|"]
+        for r, items in missing.items():
+            for it in sorted(items, key=lambda x: (x["status"], x["label"]))[:100]:
+                lines.append(f"| {r} | {_md_escape(it['label'])} | {STATUS_TEXT.get(it['status'], it['status'])} | {_md_escape(it.get('reason', ''))} |")
+        lines.append("")
+    merged = _merged_screens(state)
+    if merged:
+        lines += ["## Screens reached from several menu entries", "",
+                  "Each of these screens was opened from different menu entries. If the entries are really different screens that look "
+                  "alike (same address, headings, fields and columns), they were counted once: tell the analyst apart with distinct "
+                  "headings, or check the screenshots.", "", "| Screen | Menu entries |", "|---|---|"]
+        lines += [f"| {_md_escape(name)} | {_md_escape(', '.join(labels))} |" for name, labels in merged]
+        lines.append("")
+    return lines
+
+
+def _merged_screens(state: RunState) -> list[tuple[str, list[str]]]:
+    menu_labels = {(it["label"] or "")[:80].lower() for items in state.menus.values() for it in items.values() if it.get("menu")}
+    by_screen: dict[str, set[str]] = {}
+    for t in state.transitions:
+        if t["from"] != t["to"] and t.get("via") and t["via"][:80].lower() in menu_labels:
+            by_screen.setdefault(t["to"], set()).add(t["via"][:60])
+    return [(_screen_name(state, sig), sorted(labels)) for sig, labels in by_screen.items() if len(labels) >= 2]
 
 
 # ---------------------------------------------------------------- Markdown
@@ -207,6 +272,7 @@ def _markdown(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
     gaps += [f"Declared path not reached: `{p}`" for p in coverage["declared_not_reached"][:50]]
     if gaps:
         lines += ["## Coverage gaps", "", *[f"- {g}" for g in gaps], ""]
+    lines += _menu_lines(state, roles)
     if state.errors:
         lines += ["## Errors", "", *[f"- {json.dumps(e)[:300]}" for e in state.errors[:50]], ""]
     if state.agent_events:
@@ -278,5 +344,28 @@ def _html(cfg, state, screens, matrix, narrative, coverage, roles) -> str:
             parts.append("<p><b>Features</b></p><ul>" + "".join(f"<li><b>{e(f['name'])}</b> ({e(f['type'])}; {e(', '.join(f['roles']))}): "
                                                              f"{e(f['description'])}</li>" for f in features) + "</ul>")
         parts.append("</div>")
+    if state.explore_end:
+        parts.append("<h2>Why exploration ended</h2><table><tr><th>Role</th><th>Reason</th><th>Steps</th><th>Screens</th>"
+                     "<th>Menu entries opened / seen</th><th>Menu sweep</th></tr>")
+        for r in roles:
+            x = state.explore_end.get(r)
+            if x:
+                parts.append(f"<tr><td>{e(r)}</td><td>{e(x['reason'])}</td><td>{x['steps']}</td><td>{x['screens']}</td>"
+                             f"<td>{x.get('menu_items_opened', 0)} / {x.get('menu_items_seen', 0)}</td><td>{x['sweep_opened']} opened, "
+                             f"{x['sweep_new_screens']} new screens; {e(x['sweep_stopped'])}</td></tr>")
+        parts.append("</table>")
+    missing = [(r, it) for r in roles for it in (state.menus.get(r) or {}).values()
+               if it.get("menu") and it["kind"] != "hover" and it["status"] != "opened"]
+    if missing:
+        parts.append("<h2>Menu entries never opened</h2><p>Full list: <code>menu-coverage.csv</code>.</p>"
+                     "<table><tr><th>Role</th><th>Menu entry</th><th>Status</th><th>Detail</th></tr>")
+        for r, it in sorted(missing, key=lambda x: (x[0], x[1]["status"], x[1]["label"]))[:300]:
+            parts.append(f"<tr><td>{e(r)}</td><td>{e(it['label'])}</td><td>{e(STATUS_TEXT.get(it['status'], it['status']))}</td>"
+                         f"<td>{e(it.get('reason', ''))}</td></tr>")
+        parts.append("</table>")
+    merged = _merged_screens(state)
+    if merged:
+        parts.append("<h2>Screens reached from several menu entries</h2><table><tr><th>Screen</th><th>Menu entries</th></tr>"
+                     + "".join(f"<tr><td>{e(n)}</td><td>{e(', '.join(ls))}</td></tr>" for n, ls in merged) + "</table>")
     parts.append("</body></html>")
     return "".join(parts)

@@ -32,7 +32,7 @@
     "approver": { "username": "<approver test user>", "password_env": "UIA_PWD_APPROVER", "description": "Reviews and approves records" }
   },
   "safety": { "mode": "read_only" },
-  "limits": { "max_steps_per_role": 150, "max_llm_calls": 2000, "max_minutes": 240 },
+  "limits": { "max_steps_per_role": 150, "max_llm_calls": 2000, "max_minutes": 240, "menu_sweep_max_clicks": 300 },
   "phases": { "explore": true, "access_check": true, "probe": false, "design": true, "report": true },
   "design": { "target_design_system": "Fluent UI React v9" },
   "ai": {

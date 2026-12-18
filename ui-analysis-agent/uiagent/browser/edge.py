@@ -90,12 +90,17 @@ class EdgeBrowser(Browser):
             raise LookupError(f"frame for {element_id} is gone")
         return frame.locator(f"[data-uia='{element_id}']").first
 
-    def click(self, element_id: str) -> None:
+    def click(self, element_id: str, script: bool = False) -> None:
         loc = self._locator(element_id)
         try:
-            loc.click(timeout=15000)
+            if script or not loc.is_visible():
+                loc.evaluate("e => e.click()")
+                self.page.wait_for_timeout(500)  # a scripted click returns before the navigation it starts
+            else:
+                loc.click(timeout=15000)
         except Exception:  # noqa: BLE001
             loc.evaluate("e => e.click()")
+            self.page.wait_for_timeout(500)
         try:
             self.page.wait_for_load_state("load", timeout=int(self.cfg.get("page_timeout_s", 60)) * 1000)
         except Exception:  # noqa: BLE001

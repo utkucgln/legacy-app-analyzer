@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from uiagent import browser as browser_factory
 from uiagent import components, design, report
+from uiagent import state as state_mod
 from uiagent.agents.analyst import Analyst
 from uiagent.agents.comparator import Comparator
 from uiagent.agents.guard import Guard
@@ -24,6 +25,7 @@ from uiagent.agents.prober import Prober
 from uiagent.agents.reporter import Reporter
 from uiagent.config import role_password
 from uiagent.llm import LLM, BudgetExceeded
+from uiagent.menus import MenuCoverage
 from uiagent.safety import Policy, _has_word
 from uiagent.state import RunState, Screen, condense, screen_signature, url_pattern
 
@@ -40,7 +42,8 @@ class Orchestrator:
         self.out.mkdir(parents=True, exist_ok=True)
         self.state_path = self.out / "state.json"
         self.state = RunState.load(self.state_path) if resume and self.state_path.exists() else RunState(
-            started=datetime.now(timezone.utc).isoformat(timespec="seconds"), access_done=[])
+            started=datetime.now(timezone.utc).isoformat(timespec="seconds"), access_done=[], schema=2)
+        state_mod.SIGNATURE_ACTIVE = self.state.schema >= 2
         self.llm = LLM(cfg["ai"], max_calls=int(cfg["limits"]["max_llm_calls"]), calls_log=self.out / "llm-calls.jsonl")
         self.policy = Policy(cfg)
         self.planner, self.navigator, self.guard = Planner(self.llm, cfg), Navigator(self.llm, cfg), Guard(self.llm, cfg)
@@ -53,6 +56,7 @@ class Orchestrator:
         self.runtime = cfg["ai"].get("runtime", "direct")
         self._blocked_keys = {(x["role"], x["screen"], x["element"]) for x in self.state.blocked}
         self._static_frames: dict[str, set[str]] = {}
+        self.menu_cov: dict[str, MenuCoverage] = {}
         for name, values in (cfg["app"].get("sample_values") or {}).items():
             bucket = self.state.known_values.setdefault(name, [])
             bucket += [str(v) for v in values if str(v) not in bucket]
@@ -184,6 +188,9 @@ class Orchestrator:
 
     def _register(self, b, role: str, obs: dict, analyse: bool = True) -> Screen:
         sig = screen_signature(obs, self.base)
+        mc = self.menu_cov.get(role)
+        if mc is not None:
+            mc.observed(obs, sig)
         content_url = self._content_url(role, obs)
         page, _, _ = condense(obs, self.base, tables=self.cfg["ai"].get("send_table_samples", True),
                               mask=self.cfg["safety"].get("mask_patterns_in_prompts", True))
@@ -261,6 +268,9 @@ class Orchestrator:
     def _go_home(self, b, role: str, home_url: str) -> None:
         """Back to the landing page: the entry point, the one URL a user opens (also in single-URL applications). Signs in
         again if the application ended the session."""
+        mc = self.menu_cov.get(role)
+        if mc is not None:
+            mc.home()
         for attempt in (1, 2):
             try:
                 b.goto(home_url)
@@ -289,10 +299,42 @@ class Orchestrator:
         self._go_home(b, role, home_url)
 
     # ================================================================ phase 1: exploration
+    def menus_for(self, role: str) -> MenuCoverage:
+        mc = self.menu_cov.get(role)
+        if mc is None:
+            mc = self.menu_cov[role] = MenuCoverage(self, role)
+        return mc
+
+    @staticmethod
+    def click(b, element: dict) -> None:
+        """Click an element; entries of hover / collapsed menus (hidden in the page) are revealed and clicked by script."""
+        hidden = not element.get("visible")
+        if hidden or element.get("hm"):
+            b.reveal(element["id"])
+        b.click(element["id"], script=hidden or bool(element.get("hm")))
+
+    def finish_role(self, role: str, reason: str, steps: int, sweeps: list[dict], done: bool = True) -> None:
+        """Records why exploration of a role ended (report section 'Why exploration ended') and marks the role done."""
+        mc = self.menu_cov.get(role)
+        end = {"reason": reason, "steps": steps, "screens": sum(1 for s in self.state.screens.values() if role in s.roles),
+               **(mc.stats() if mc else {}),
+               "sweep_clicks": sum(x["sweep_clicks"] for x in sweeps), "sweep_opened": sum(x["sweep_opened"] for x in sweeps),
+               "sweep_new_screens": sum(x["sweep_new_screens"] for x in sweeps),
+               "sweep_stopped": sweeps[-1]["sweep_stopped"] if sweeps else "not run"}
+        self.state.explore_end[role] = end
+        if done:
+            self.state.role_done[role] = True
+        self._save()
+        log.info("[%s] exploration finished: %d steps, %d screens, %s of %s menu entries opened (%s; menu sweep: %s)", role, steps,
+                 end["screens"], end.get("menu_items_opened", 0), end.get("menu_items_seen", 0), reason, end["sweep_stopped"])
+
     def explore_role(self, b, role: str) -> None:
         limits = self.cfg["limits"]
+        max_steps, max_replans = int(limits["max_steps_per_role"]), int(limits.get("max_replans", 5))
+        mc = self.menus_for(role)
         landing_obs = b.observe()
         home_url = landing_obs["url"]
+        mc.set_landing(screen_signature(landing_obs, self.base))
         landing = self._register(b, role, landing_obs)
         page, _, _ = condense(landing_obs, self.base)
         others = {r: sorted({(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if r in s.roles})
@@ -306,124 +348,149 @@ class Orchestrator:
         seen_labels: set[str] = set()
         clicked_labels: set[str] = set()
         history: list[dict] = []
-        steps = errors = same = 0
+        steps = errors = same = model_errors = 0
         last_sig = landing.sig
         replans = 0
-        while steps < int(limits["max_steps_per_role"]) and time.monotonic() < self.deadline:
-            if not goals:
-                if replans >= 3:
+        reason = ""
+        sweeps: list[dict] = []
+        for round_no in range(3):
+            while True:
+                if steps >= max_steps:
+                    reason = f"step budget used up (limits.max_steps_per_role = {max_steps})"
                     break
-                replans += 1
-                visited = [(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if role in s.roles]
-                untried = sorted(seen_labels - clicked_labels)[:150]
-                new = self.planner.replan(role, [{"goal_id": g} for g in plan["done"]], visited, untried,
-                                          [d for d in self.declared if not any(url_pattern(s.sample_url, self.base).startswith(d.split("?")[0])
-                                                                               for s in self.state.screens.values() if role in s.roles)])
-                goals = sorted(new["goals"], key=lambda g: g["priority"])
-                plan["goals"] += goals
+                if time.monotonic() >= self.deadline:
+                    reason = "time budget used up (limits.max_minutes)"
+                    break
                 if not goals:
-                    break
-            goal = goals[0]
-            steps += 1
-            obs = b.observe()
-            if obs.get("has_password"):
-                log.info("[%s] session lost - signing in again", role)
-                spec = self.cfg["roles"][role]
-                if not self.login_agent.login(b, role, spec.get("username", ""), role_password(spec)):
-                    break
-                continue
-            screen = self._register(b, role, obs)
-            same = same + 1 if screen.sig == last_sig else 0
-            last_sig = screen.sig
-            page, clickable, fillable = condense(obs, self.base, tables=self.cfg["ai"].get("send_table_samples", True),
-                                                 mask=self.cfg["safety"].get("mask_patterns_in_prompts", True))
-            seen = tried.setdefault(screen.sig, set())
-            elements = {e["id"]: e for e in obs["elements"]}
-            blocked_ids = [i for i in clickable if self.policy.check(elements[i])[0] == "deny"]
-            allowed_click = [i for i in clickable if i not in blocked_ids]
-            tried_ids = [i for i in allowed_click if self._key(elements[i]) in seen]
-            seen_labels.update((elements[i].get("text") or "")[:60] for i in allowed_click if elements[i].get("text"))
-            if same >= 4 or screen.roles[role]["visits"] > int(limits["max_visits_per_screen"]) * 3:
-                self._go_home(b, role, home_url)
-                history.append({"step": steps, "action": "home", "reason": "loop guard"})
-                same = 0
-                continue
-            try:
-                d = self.navigator.decide(role, goal, page, allowed_click, fillable, history,
-                                          sorted({(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if role in s.roles}),
-                                          tried_ids, self.state.known_values,
-                                          [(elements[i].get("text") or "")[:40] for i in blocked_ids][:40])
-            except BudgetExceeded:
-                raise
-            except RuntimeError as exc:
-                errors += 1
-                self.state.errors.append({"role": role, "step": steps, "error": str(exc)[:300]})
-                if errors > 10:
-                    log.warning("[%s] exploration interrupted after repeated model errors; it continues on --resume", role)
-                    self._save()
-                    return
-                continue
-            record = {"step": steps, "role": role, "goal": goal["goal_id"], "screen": screen.sig, "action": d["action"],
-                      "element": (elements.get(d["element_id"]) or {}).get("text", ""), "intent": d["intent"], "result": ""}
-            try:
-                if d["action"] in ("goal_done", "goal_unreachable"):
-                    plan["done"].append(goal["goal_id"])
-                    goal["status"] = d["action"]
-                    goals.pop(0)
-                    record["result"] = d["action"]
-                elif d["action"] == "role_done":
-                    goals = []
-                    replans = 3
-                    record["result"] = "role done"
-                elif d["action"] == "back":
-                    self._back(b, role, home_url)
-                elif d["action"] == "home":
+                    if replans >= max_replans:
+                        reason = reason or f"no exploration goals left after {replans} re-plans (limits.max_replans)"
+                        break
+                    replans += 1
+                    visited = [(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if role in s.roles]
+                    untried = sorted((seen_labels - clicked_labels) | set(mc.untried()))[:150]
+                    new = self.planner.replan(role, [{"goal_id": g} for g in plan["done"]], visited, untried,
+                                              [d for d in self.declared if not any(url_pattern(s.sample_url, self.base).startswith(d.split("?")[0])
+                                                                                   for s in self.state.screens.values() if role in s.roles)])
+                    goals = sorted(new["goals"], key=lambda g: g["priority"])
+                    plan["goals"] += goals
+                    if not goals:
+                        reason = "the planner found no further goals"
+                        break
+                goal = goals[0]
+                steps += 1
+                obs = b.observe()
+                if obs.get("has_password"):
+                    log.info("[%s] session lost - signing in again", role)
+                    spec = self.cfg["roles"][role]
+                    if not self.login_agent.login(b, role, spec.get("username", ""), role_password(spec)):
+                        self.finish_role(role, "session lost and sign-in failed (continues on --resume)", steps, sweeps, done=False)
+                        return
+                    continue
+                screen = self._register(b, role, obs)
+                same = same + 1 if screen.sig == last_sig else 0
+                last_sig = screen.sig
+                page, clickable, fillable = condense(obs, self.base, tables=self.cfg["ai"].get("send_table_samples", True),
+                                                     mask=self.cfg["safety"].get("mask_patterns_in_prompts", True))
+                seen = tried.setdefault(screen.sig, set())
+                elements = {e["id"]: e for e in obs["elements"]}
+                blocked_ids = [i for i in clickable if self.policy.check(elements[i])[0] == "deny"]
+                allowed_click = [i for i in clickable if i not in blocked_ids]
+                tried_ids = [i for i in allowed_click if self._key(elements[i]) in seen]
+                seen_labels.update((elements[i].get("text") or "")[:60] for i in allowed_click if elements[i].get("text"))
+                if same >= 4 or screen.roles[role]["visits"] > int(limits["max_visits_per_screen"]) * 3:
                     self._go_home(b, role, home_url)
-                else:
-                    element = elements.get(d["element_id"])
-                    if element is None:
-                        record["result"] = "invalid element"
+                    history.append({"step": steps, "action": "home", "reason": "loop guard"})
+                    same = 0
+                    continue
+                try:
+                    d = self.navigator.decide(role, goal, page, allowed_click, fillable, history,
+                                              sorted({(s.analysis or {}).get("screen_name", s.title) for s in self.state.screens.values() if role in s.roles}),
+                                              tried_ids, self.state.known_values,
+                                              [(elements[i].get("text") or "")[:40] for i in blocked_ids][:40])
+                except BudgetExceeded:
+                    raise
+                except RuntimeError as exc:
+                    model_errors += 1
+                    self.state.errors.append({"role": role, "step": steps, "error": str(exc)[:300]})
+                    if model_errors > 10:
+                        log.warning("[%s] exploration interrupted after repeated model errors; it continues on --resume", role)
+                        self.finish_role(role, "interrupted by repeated model errors (continues on --resume)", steps, sweeps, done=False)
+                        return
+                    continue
+                model_errors = 0
+                record = {"step": steps, "role": role, "goal": goal["goal_id"], "screen": screen.sig, "action": d["action"],
+                          "element": (elements.get(d["element_id"]) or {}).get("text", ""), "intent": d["intent"], "result": ""}
+                try:
+                    if d["action"] in ("goal_done", "goal_unreachable"):
+                        plan["done"].append(goal["goal_id"])
+                        goal["status"] = d["action"]
+                        goals.pop(0)
+                        record["result"] = d["action"]
+                    elif d["action"] == "role_done":
+                        goals = []
+                        replans = max_replans
+                        reason = "the navigator judged the role complete"
+                        record["result"] = "role done"
+                    elif d["action"] == "back":
+                        self._back(b, role, home_url)
+                    elif d["action"] == "home":
+                        self._go_home(b, role, home_url)
                     else:
-                        seen.add(self._key(element))
-                        clicked_labels.add((element.get("text") or "")[:60])
-                        ok, reason = self._allowed(role, screen, obs, element)
-                        if not ok:
-                            record["result"] = f"blocked: {reason}"
+                        element = elements.get(d["element_id"])
+                        if element is None:
+                            record["result"] = "invalid element"
                         else:
-                            if d["action"] == "fill_and_click":
-                                for inp in d["inputs"]:
-                                    target = elements.get(inp["element_id"])
-                                    if not target or target["kind"] != "field" or target.get("readonly"):
-                                        continue
-                                    if target.get("type") == "select":
-                                        b.select(target["id"], inp["value"])
-                                    elif target.get("type") in ("checkbox", "radio"):
-                                        b.click(target["id"])
-                                    else:
-                                        b.fill(target["id"], inp["value"])
-                            b.click(element["id"])
-                            popup = b.handle_popups()
-                            new_obs = b.observe()
-                            new_sig = screen_signature(new_obs, self.base)
-                            self.state.transitions.append({"role": role, "from": screen.sig, "to": new_sig, "via": record["element"][:80],
-                                                           "action": d["action"], "popup": bool(popup)})
-                            record["result"] = "new screen" if new_sig not in self.state.screens else (
-                                "same screen" if new_sig == screen.sig else "known screen")
-                errors = 0
-            except Exception as exc:  # noqa: BLE001 - element vanished, timeout, navigation error
-                errors += 1
-                record["result"] = f"error: {str(exc)[:160]}"
-                if errors > 5:
-                    self._go_home(b, role, home_url)
-                if errors > 15:
-                    break
-            history.append({k: record[k] for k in ("step", "action", "element", "result")})
-            self.state.steps.append(record)
-            if steps % 5 == 0:
-                self._save()
-        self.state.role_done[role] = True
-        log.info("[%s] exploration finished: %d steps, %d screens", role, steps,
-                 sum(1 for s in self.state.screens.values() if role in s.roles))
+                            seen.add(self._key(element))
+                            clicked_labels.add((element.get("text") or "")[:60])
+                            ok, why = self._allowed(role, screen, obs, element)
+                            if not ok:
+                                record["result"] = f"blocked: {why}"
+                            else:
+                                if d["action"] == "fill_and_click":
+                                    for inp in d["inputs"]:
+                                        target = elements.get(inp["element_id"])
+                                        if not target or target["kind"] != "field" or target.get("readonly"):
+                                            continue
+                                        if target.get("type") == "select":
+                                            b.select(target["id"], inp["value"])
+                                        elif target.get("type") in ("checkbox", "radio"):
+                                            b.click(target["id"])
+                                        else:
+                                            b.fill(target["id"], inp["value"])
+                                self.click(b, element)
+                                popup = b.handle_popups()
+                                new_obs = b.observe()
+                                new_sig = screen_signature(new_obs, self.base)
+                                mc.moved(element, d["action"], screen.sig, new_sig, bool(popup))
+                                self.state.transitions.append({"role": role, "from": screen.sig, "to": new_sig, "via": record["element"][:80],
+                                                               "action": d["action"], "popup": bool(popup)})
+                                record["result"] = "new screen" if new_sig not in self.state.screens else (
+                                    "same screen" if new_sig == screen.sig else "known screen")
+                    errors = 0
+                except Exception as exc:  # noqa: BLE001 - element vanished, timeout, navigation error
+                    errors += 1
+                    record["result"] = f"error: {str(exc)[:160]}"
+                    if errors > 5:
+                        self._go_home(b, role, home_url)
+                    if errors > 15:
+                        log.warning("[%s] exploration interrupted after repeated browser errors; it continues on --resume", role)
+                        self.state.steps.append(record)
+                        self.finish_role(role, "interrupted by repeated browser errors (continues on --resume)", steps, sweeps, done=False)
+                        return
+                history.append({k: record[k] for k in ("step", "action", "element", "result")})
+                self.state.steps.append(record)
+                if steps % 5 == 0:
+                    self._save()
+            # The AI-led exploration ended: open every menu entry it has not opened (deterministic, no model calls).
+            sweep = mc.sweep(b, home_url)
+            sweeps.append(sweep)
+            if not sweep["sweep_new_screens"] or round_no == 2 or steps >= max_steps or time.monotonic() >= self.deadline:
+                break
+            # The sweep found new screens: one more planning round so their sub-screens (searches, details) are explored too.
+            log.info("[%s] menu sweep found %d new screens; planning another exploration round", role, sweep["sweep_new_screens"])
+            goals, replans, reason, same = [], max_replans - 1, "", 0
+            last_sig = ""
+        self.finish_role(role, reason, steps, sweeps)
 
     # ================================================================ phase 2: access check
     def access_check(self, b, role: str) -> None:
@@ -552,4 +619,5 @@ class Orchestrator:
                 "blocked_actions": len(self.state.blocked), "errors": len(self.state.errors),
                 "llm_calls": self.llm.calls, "prompt_tokens": self.llm.prompt_tokens, "completion_tokens": self.llm.completion_tokens,
                 "rate_limited_responses": self.llm.throttle.events, "rate_limit_wait_s": round(self.llm.throttle.waited_s),
+                "exploration_end": self.state.explore_end,
                 "stopped": self.llm.exhausted}

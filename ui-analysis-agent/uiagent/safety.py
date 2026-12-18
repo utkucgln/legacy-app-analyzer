@@ -29,8 +29,21 @@ class Policy:
             return False
         return any(p.path.startswith(pref) for pref in self.prefixes)
 
+    def action_only(self, label: str) -> bool:
+        """True when the label is nothing but action words ('Approve', 'Release', 'Run'): such a link performs the action
+        itself, so it never gets the menu exception."""
+        rest = (label or "").lower()
+        for w in self.s["deny_words"] + self.s.get("menu_deny_words", []):
+            w = w.lower()
+            rest = re.sub(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", " ", rest) if w.isascii() else rest.replace(w, " ")
+        return not re.search(r"[^\W\d_]{2,}", rest)
+
     def check(self, element: dict, form: dict | None = None) -> tuple[str, str]:
-        """Return ('allow' | 'deny' | 'ask', reason) for clicking an element."""
+        """Return ('allow' | 'deny' | 'ask', reason) for clicking an element. Elements marked 'menu' (entries of the
+        application's navigation menus, see uiagent.menus) only open screens: business words in their label (e.g.
+        'Authorise queue', 'Run reports') do not block them; destructive and sign-out words still do."""
+        if element["kind"] == "hover":
+            return "allow", "mouse-over (opens a menu)"
         label = " ".join(str(element.get(k) or "") for k in ("text", "name", "onclick"))
         href = element.get("href") or ""
         if href and not self.in_scope(href):
@@ -43,6 +56,10 @@ class Policy:
             return "deny", f"destructive word '{destructive}'"
         if self.mode == "full":
             return ("deny", f"destructive word '{destructive}'") if destructive else ("allow", "full mode")
+        if element.get("menu") and element["kind"] in ("link", "clickable") and self.s.get("allow_menu_links", True) \
+                and not self.action_only(element.get("text") or element.get("name") or ""):
+            word = _has_word(label + " " + href, self.s.get("menu_deny_words") or [])
+            return ("deny", f"menu word '{word}'") if word else ("allow", "menu navigation")
         hit = _has_word(label + " " + href, self.s["deny_words"])
         script_submit = bool(re.search(r"submit\s*\(|\.action\s*=", element.get("onclick") or "", re.I))
         submits = element["kind"] == "button" or script_submit

@@ -154,9 +154,11 @@ class CopilotExplorer:
         self.clicked_labels: set[str] = set()
         self.agent_by_call: dict[str, str] = {}
         self.errors = SdkErrorPolicy(self.o.llm.throttle)
+        self.mc = self.o.menus_for(role)
         obs = b.observe()
         self.home_url = obs["url"]
         new = screen_signature(obs, self.base) not in self.o.state.screens
+        self.mc.set_landing(screen_signature(obs, self.base))
         self._set_page(obs)
         landing = self._page_text(new)
         done: concurrent.futures.Future = concurrent.futures.Future()
@@ -180,12 +182,13 @@ class CopilotExplorer:
             self._analyse_leftovers()
         if self.o.llm.exhausted:  # quota stop: the role stays unfinished so --resume explores it again
             raise QuotaExhausted(self.o.llm.exhausted)
-        if self.stop_reason == "repeated model errors":
-            log.warning("[%s] exploration interrupted after repeated model errors; it continues on --resume", role)
+        if self.stop_reason in ("repeated model errors", "session lost and sign-in failed"):
+            log.warning("[%s] exploration interrupted (%s); it continues on --resume", role, self.stop_reason)
+            self.o.finish_role(role, f"interrupted: {self.stop_reason} (continues on --resume)", self.steps, [], done=False)
             return
-        self.o.state.role_done[role] = True
-        log.info("[%s] copilot exploration finished: %d steps, %d screens (%s)", role, self.steps,
-                 sum(1 for s in self.o.state.screens.values() if role in s.roles), self.stop_reason or "complete")
+        # The agents ended: open every menu entry they have not opened (deterministic, no model calls).
+        sweep = self.mc.sweep(b, self.home_url)
+        self.o.finish_role(role, self.stop_reason or "the supervisor agent reported the role complete", self.steps, [sweep])
 
     # ================================================================ supervisor session
     async def _supervise(self, landing: str) -> None:
@@ -464,11 +467,13 @@ class CopilotExplorer:
                         self.b.click(target["id"])
                     else:
                         self.b.fill(target["id"], inp["value"])
-            self.b.click(element["id"])
+            self.o.click(self.b, element)
             popup = self.b.handle_popups()
         self.steps += 1
         obs = self.b.observe()
         new = screen_signature(obs, self.base) not in self.o.state.screens
+        if action in ("click", "fill_and_click"):
+            self.mc.moved(element, action, before.sig, screen_signature(obs, self.base), bool(popup))
         self._set_page(obs)
         note = self._relogin_if_needed()
         if action in ("click", "fill_and_click"):
@@ -543,7 +548,7 @@ class CopilotExplorer:
             "screens_visited": [{"screen_id": s.sig, "name": (s.analysis or {}).get("screen_name") or s.title, "url": s.url_pattern} for s in mine][:150],
             "goals": [{"goal_id": g["goal_id"], "title": g["title"], "status": g.get("status") or ("closed" if g["goal_id"] in plan["done"] else "open")}
                       for g in plan["goals"]],
-            "untried_links": sorted(self.seen_labels - self.clicked_labels)[:120],
+            "untried_links": sorted((self.seen_labels - self.clicked_labels) | set(self.mc.untried()))[:120],
             "declared_paths_not_reached": declared[:80],
             "screens_pending_analysis": sum(1 for s in screens if s.analysis is None and s.sig in self.o.pages),
             "actions_left": int(self.cfg["limits"]["max_steps_per_role"]) - self.steps,

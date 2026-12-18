@@ -262,12 +262,17 @@ class IEModeBrowser(Browser):
             raise LookupError(f"frame for {element_id} is gone")
         return self.driver.find_element(By.XPATH, f"//*[@data-uia='{element_id}']")
 
-    def click(self, element_id: str) -> None:
+    def click(self, element_id: str, script: bool = False) -> None:
         el = self._element(element_id)
         try:
-            el.click()
+            if script:
+                self.driver.execute_script("arguments[0].click();", el)
+                time.sleep(0.5)  # a scripted click returns before the navigation it starts
+            else:
+                el.click()
         except Exception:  # noqa: BLE001 - fall back to a script click for elements IE reports as not interactable
             self.driver.execute_script("arguments[0].click();", el)
+            time.sleep(0.5)
         self.driver.switch_to.default_content()
         self._after_action()
 

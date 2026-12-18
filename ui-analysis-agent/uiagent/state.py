@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 CARD = re.compile(r"(?<!\d)(\d{6})\d{3,9}(\d{4})(?!\d)")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 PHONE = re.compile(r"\+?\d[\d\s-]{8,}\d")
+SIGNATURE_ACTIVE = True  # set by the Orchestrator from RunState.schema
 
 
 def mask_text(text: str) -> str:
@@ -41,17 +42,23 @@ def screen_signature(obs: dict, base_url: str) -> str:
     tables = sorted({",".join([h for h in t.get("headers") or [] if h][:3]) for t in (obs.get("tables") or [])[:4] if t.get("headers")})
     # Frameset applications keep the top URL and the menu frame's heading; the frame URLs tell their screens apart.
     frames = ",".join(url_pattern(u, base_url) for u in (obs.get("frame_urls") or [])[:8])
+    # Selected tab / highlighted menu entry (only when the page marks one, and not for runs resumed from older state files,
+    # whose screens would otherwise all get new identities).
+    active = sorted({re.sub(r"\d+", "#", a.lower()) for a in (obs.get("active") or []) if a})[:4] if SIGNATURE_ACTIVE else []
     raw = "|".join([url_pattern(obs.get("url", ""), base_url), "/".join(heads), ",".join(fields), ";".join(tables)]
-                   + ([frames] if frames else []))
+                   + ([frames] if frames else []) + (["act:" + ",".join(active)] if active else []))
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
 def condense(obs: dict, base_url: str, *, max_elements: int = 160, tables: bool = True, mask: bool = True) -> tuple[str, list[str], list[str]]:
-    """Text view of a page for the agents, plus the ids of actionable and fillable elements."""
+    """Text view of a page for the agents, plus the ids of actionable and fillable elements. Entries of hover / collapsed
+    menus are listed too (marked 'hidden-menu'): the browser opens their menu before clicking them."""
     m = mask_text if mask else (lambda s: s)
     lines = [f"URL: {url_pattern(obs.get('url', ''), base_url)}", f"Title: {m(obs.get('title', ''))}"]
     if obs.get("headings"):
         lines.append("Headings: " + " | ".join(m(h) for h in obs["headings"][:8]))
+    if obs.get("active"):
+        lines.append("Selected tab / menu entry: " + " | ".join(m(a) for a in obs["active"][:4]))
     if obs.get("messages"):
         lines.append("Messages: " + " | ".join(m(x) for x in obs["messages"][:10]))
     if obs.get("frame_urls"):
@@ -60,13 +67,16 @@ def condense(obs: dict, base_url: str, *, max_elements: int = 160, tables: bool 
         lines.append(f"Form[{f['index']}] {f['method'].upper()} {url_pattern(f['action'], base_url)} name={f['name']}")
     lines.append("Elements (id | kind | label | details):")
     clickable, fillable = [], []
-    for e in obs.get("elements", []):
-        if not e.get("visible") or e["kind"] == "hidden" or e.get("disabled"):
+    visible = [e for e in obs.get("elements", []) if e.get("visible")]
+    hidden_menu = [e for e in obs.get("elements", []) if not e.get("visible") and e.get("menu") and e["kind"] in ("link", "clickable")][:60]
+    for e in visible + hidden_menu:
+        if e["kind"] in ("hidden", "hover") or e.get("disabled"):
             continue
         if len(clickable) + len(fillable) >= max_elements:
             lines.append("... (more elements truncated)")
             break
-        tag = e["kind"] + (" nav" if e.get("nav") else "") + (f" form{e['form']}" if e.get("form", -1) >= 0 else "")
+        tag = e["kind"] + (" nav" if e.get("nav") else "") + (" hidden-menu" if not e.get("visible") else "") + (
+            f" form{e['form']}" if e.get("form", -1) >= 0 else "")
         if e["kind"] == "field":
             fillable.append(e["id"])
             detail = f"name={e.get('name')} type={e.get('type')}"
@@ -128,6 +138,9 @@ class RunState:
     components_raw: dict[str, dict] = field(default_factory=dict)
     component_analysis: dict[str, dict] = field(default_factory=dict)
     access_done: list[str] | None = None  # None: state written before this field existed
+    menus: dict[str, dict] = field(default_factory=dict)  # role -> menu entry key -> {label, path, status, reason, ...}
+    explore_end: dict[str, dict] = field(default_factory=dict)  # role -> why exploration ended, menu sweep statistics
+    schema: int = 1  # 1: state written before screen signatures used the selected tab / menu entry; new runs use 2
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")

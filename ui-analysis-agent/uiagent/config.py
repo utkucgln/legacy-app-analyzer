@@ -52,11 +52,15 @@ DEFAULTS: dict[str, Any] = {
         "query_words": ["search", "find", "view", "show", "display", "go", "filter", "list", "enquiry", "inquiry", "lookup", "refresh",
                         "next", "previous", "page", "بحث", "عرض", "استعلام"],
         "deny_url_patterns": ["logout", "logoff", "signout", "delete", "remove"],
+        # Menu entries open screens; their labels may contain business words ('Authorise queue', 'Run reports', 'Release
+        # holds'). With allow_menu_links they are opened unless the label has a menu_deny_words / destructive word.
+        "allow_menu_links": True,
+        "menu_deny_words": ["logout", "logoff", "log out", "sign out", "signout", "sign off", "exit", "quit", "خروج"],
         "dismiss_confirm_dialogs": True,
         "mask_patterns_in_prompts": True,
     },
     "limits": {"max_steps_per_role": 150, "max_llm_calls": 2000, "max_minutes": 240, "max_visits_per_screen": 4,
-               "max_probe_cases_per_form": 4},
+               "max_probe_cases_per_form": 4, "max_replans": 5, "menu_sweep_max_clicks": 300},
     "phases": {"explore": True, "access_check": True, "probe": False, "components": True, "design": True, "report": True},
     "design": {"target_design_system": "Fluent UI React v9", "max_screens": 200},
     "components": {"max_screens": 200, "max_components_per_screen": 150, "max_items_per_frame": 500, "max_output_tokens": 12000},
