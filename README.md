@@ -1,5 +1,7 @@
 # Legacy application modernisation toolkit
 
+> **Disclaimer:** this toolkit must not be used directly in production. Your internal security teams must review it before use. It was developed for Microsoft services only (Azure OpenAI, Azure API Management, Microsoft Edge / Internet Explorer, Windows). See [DISCLAIMER.md](DISCLAIMER.md).
+
 Six tools recover how a legacy application works from its archive, source, UI, database, application logs and supporting documents. The five AI tools use **your existing Azure OpenAI deployment**, called directly or through **Azure API Management (APIM)**, with an API key or APIM subscription key. No Azure provisioning, Azure CLI or Entra ID sign-in is needed.
 
 ## Start here

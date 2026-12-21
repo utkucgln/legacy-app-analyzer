@@ -1,5 +1,7 @@
 # Handover guide: analysing your legacy application with the modernisation toolkit
 
+> **Disclaimer:** this toolkit must not be used directly in production. Your internal security teams must review it before use. It was developed for Microsoft services only. See [DISCLAIMER.md](DISCLAIMER.md).
+
 This guide takes you from receiving the toolkit to reviewing the analysis of your own application. Follow the phases in order. Each phase ends with a checkpoint; do not continue until it passes.
 
 | Phase | What happens | Who | Typical duration |

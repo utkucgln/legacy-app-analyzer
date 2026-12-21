@@ -34,6 +34,7 @@ $rt = Get-ChildItem (Join-Path $PSScriptRoot 'source-code-analysis-agent\dist\co
 robocopy $rt.FullName "$Out\copilot-runtime\$($rt.Name)" /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw 'copy of the Copilot runtime failed' }
 Copy-Item (Join-Path $PSScriptRoot 'release-template\*') $Out -Recurse -Force
+Copy-Item (Join-Path $PSScriptRoot 'DISCLAIMER.md') $Out -Force
 
 # Relative names from -Name: substring arithmetic breaks when $Out is relative or uses 8.3 short names (C:\Users\ABCDEF~1\...).
 $hashes = Get-ChildItem $Out -Recurse -File -Name | Where-Object { $_ -ne 'SHA256SUMS.txt' } | ForEach-Object {

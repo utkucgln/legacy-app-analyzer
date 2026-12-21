@@ -1,5 +1,7 @@
 # Modernisation toolkit: run on the application server
 
+> **Disclaimer:** this toolkit must not be used directly in production. Your internal security teams must review it before use. It was developed for Microsoft services only. See [DISCLAIMER.md](DISCLAIMER.md) in this folder.
+
 This folder runs on the application server (Windows x64) **without Python, pip or any installation**. It is produced by `build-release.ps1` on a connected build machine (see `HANDOVER-GUIDE.md`, Phase 1). If you transfer it as a zip, run `Unblock-File <zip>` before extracting (or tick *Unblock* in the zip's file properties). Otherwise Windows marks every extracted file as downloaded from the internet, and SmartScreen or application control may block the executables. Place it, for example, in `D:\modernisation`, and keep the folder structure.
 
 | Folder | Content |
